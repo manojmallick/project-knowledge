@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: packages/mcp-server/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install, typecheck, build, and test MCP package
+        working-directory: packages/mcp-server
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build
+          npm test
+          npm audit --audit-level=high
+      - name: Run Python tool & record unit tests
+        run: |
+          python3 -m unittest tools/test_python_tools.py -v
+          python3 -m unittest discover -s tools/maintain-project-records/scripts -p "test_*.py" -v
+      - name: Validate canonical records & strict drift check
+        run: |
+          python3 tools/maintain-project-records/scripts/project_records.py validate --root .
+          python3 tools/check_record_drift.py --root . --strict
+          python3 tools/maintain-project-records/scripts/project_records.py validate --root examples/quickstart
+          python3 tools/check_record_drift.py --root examples/quickstart --strict

@@ -1,0 +1,45 @@
+{
+  "schema": "mcp-bench-cases/v1",
+  "realRepos": [
+    {
+      "id": "QS-FACTS",
+      "project": "../../examples/quickstart",
+      "tool": "get_project_context",
+      "args": { "query": "What is the project scope?" },
+      "expectSources": ["PROJECT.md", "docs/project/SCOPE.md"],
+      "baseline": "docs"
+    },
+    {
+      "id": "QS-TS-CROSS",
+      "project": "../../examples/quickstart",
+      "tool": "get_project_context",
+      "args": { "query": "Where is calculateBudget?" },
+      "expectSymbols": ["calculateBudget"],
+      "baseline": "catalog"
+    },
+    {
+      "id": "TSX-FIXTURE-NL",
+      "project": "bench/fixtures/tsx-app",
+      "tool": "get_project_context",
+      "args": { "query": "How does WidgetCard work?" },
+      "expectSymbols": ["WidgetCard"],
+      "baseline": "catalog"
+    },
+    {
+      "id": "TSX-FIXTURE-OUTLINE",
+      "project": "bench/fixtures/tsx-app",
+      "tool": "get_file_outline",
+      "args": { "path": "src/WidgetCard.tsx" },
+      "expectOutlineSymbols": ["WidgetCardProps", "getStatusBadge", "WidgetCard", "handleIncrement", "WidgetCard.render"],
+      "baselineFile": "src/WidgetCard.tsx"
+    },
+    {
+      "id": "TSX-FIXTURE-RANGE",
+      "project": "bench/fixtures/tsx-app",
+      "tool": "read_code_range",
+      "args": { "path": "src/WidgetCard.tsx", "start": 15, "end": 30 },
+      "expectTextIncludes": "handleIncrement",
+      "baselineFile": "src/WidgetCard.tsx"
+    }
+  ]
+}

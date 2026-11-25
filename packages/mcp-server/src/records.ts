@@ -1,0 +1,627 @@
+import { execFileSync } from "node:child_process";
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { isAbsolute, posix, resolve, sep } from "node:path";
+import { getFileAst, queryCandidateFiles, sha256, tokenizeText, type SymbolEntry } from "./ast.js";
+
+export interface RecordDoc {
+  path: string;
+  text: string;
+  kind: string;
+  topics: string[];
+  stale: boolean;
+  staleReasons: string[];
+}
+
+export interface CodeBlock {
+  ref: string;
+  path: string;
+  symbol: string;
+  kind: string;
+  start: number;
+  end: number;
+  text: string;
+  completeSymbol: true;
+  directCalls: string[];
+}
+
+export interface OutlinePreview {
+  path: string;
+  symbol: string;
+  start: number;
+  end: number;
+  totalLines: number;
+  completeSymbol: false;
+  headPreview: string;
+  innerSymbols: { symbol: string; kind: string; start: number; end: number }[];
+  note: string;
+}
+
+const MAX_FILE_BYTES = 256 * 1024;
+
+export function safeLocalFile(root: string, relPath: string): string {
+  const realRoot = realpathSync(root);
+  if (
+    !relPath ||
+    relPath.length > 240 ||
+    isAbsolute(relPath) ||
+    relPath.includes("\\") ||
+    relPath.split("/").some(p => !p || p === "." || p === ".." || [".git", "node_modules"].includes(p) || p.startsWith(".env"))
+  ) {
+    throw new Error(`Unsafe relative path: ${relPath}`);
+  }
+  const abs = resolve(realRoot, relPath);
+  if (!abs.startsWith(realRoot + sep)) throw new Error(`Path escapes project root: ${relPath}`);
+  let curr = realRoot;
+  for (const part of relPath.split("/")) {
+    curr = resolve(curr, part);
+    if (lstatSync(curr).isSymbolicLink()) throw new Error(`Symlink not supported: ${relPath}`);
+  }
+  const st = lstatSync(abs);
+  if (!st.isFile()) throw new Error(`Not a file: ${relPath}`);
+  if (st.size > MAX_FILE_BYTES) throw new Error(`File exceeds 256 KiB limit: ${relPath}`);
+  return abs;
+}
+
+export function resolveCatalogFile(root: string, relPath: string): string {
+  const realRoot = realpathSync(root);
+  const catalogPath = safeLocalFile(realRoot, "knowledge-project.json");
+  const catalog = JSON.parse(readFileSync(catalogPath, "utf8")) as {
+    codeFiles?: string[];
+    records?: { path: string }[];
+    evidenceFiles?: string[];
+  };
+  const allowed = new Set<string>(["PROJECT.md"]);
+  for (const f of catalog.codeFiles ?? []) allowed.add(f);
+  for (const r of catalog.records ?? []) {
+    if (r.path) allowed.add(r.path);
+  }
+  for (const e of catalog.evidenceFiles ?? []) allowed.add(e);
+  try {
+    const entryFm = parseFrontmatter(readFileSync(safeLocalFile(realRoot, "PROJECT.md"), "utf8"));
+    for (const role of ["scope", "architecture", "roadmap", "decisions", "worklog"]) {
+      const p = entryFm[role];
+      if (typeof p === "string") allowed.add(p);
+    }
+  } catch {
+    // Optional PROJECT.md frontmatter
+  }
+  if (!allowed.has(relPath) && !/^docs\/project\/decisions\/[A-Za-z0-9_.-]+\.md$/.test(relPath)) {
+    throw new Error(`File is not in knowledge-project.json catalog: ${relPath}`);
+  }
+  return safeLocalFile(realRoot, relPath);
+}
+
+function tokenize(text: string): Set<string> {
+  return new Set(tokenizeText(text));
+}
+
+const SHORT_STOPWORDS = new Set(["or", "in", "on", "to", "is", "at", "as", "by", "of", "an", "if", "do", "go", "it", "be", "we", "no"]);
+
+function unquoteScalar(raw: string): string {
+  const t = raw.trim();
+  if ((t.startsWith('"') && t.endsWith('"')) || (t.startsWith("'") && t.endsWith("'"))) {
+    return t.slice(1, -1);
+  }
+  return t;
+}
+
+function parseFrontmatter(text: string): Record<string, unknown> {
+  const norm = text.replace(/\r\n/g, "\n");
+  const match = /^---\n([\s\S]+?)\n---(?:\n|$)/.exec(norm);
+  if (!match) return {};
+  const result: Record<string, unknown> = {};
+  const lines = match[1].split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const m = /^([a-z_]+):(?:\s*(.*))?$/.exec(line);
+    if (!m) continue;
+    const key = m[1];
+    const val = (m[2] ?? "").trim();
+    if (val) {
+      try {
+        result[key] = JSON.parse(val);
+      } catch {
+        if (key === "code_refs" && val.startsWith("[")) {
+          result.__malformedCodeRefs = true;
+        } else {
+          result[key] = unquoteScalar(val);
+        }
+      }
+      continue;
+    }
+
+    // Parse simple YAML block list under `key:`
+    const items: unknown[] = [];
+    let currentObj: Record<string, unknown> | null = null;
+    while (i + 1 < lines.length && /^[ \t]+/.test(lines[i + 1])) {
+      i++;
+      const sub = lines[i];
+      const itemMatch = /^[ \t]*-\s*(.*)$/.exec(sub);
+      if (itemMatch) {
+        if (currentObj) {
+          items.push(currentObj);
+          currentObj = null;
+        }
+        const body = itemMatch[1].trim();
+        const kv = /^([a-z_]+):\s*(.*)$/.exec(body);
+        if (kv) {
+          currentObj = { [kv[1]]: unquoteScalar(kv[2]) };
+        } else if (body) {
+          items.push(unquoteScalar(body));
+        }
+        continue;
+      }
+      const attrMatch = /^[ \t]+([a-z_]+):\s*(.*)$/.exec(sub);
+      if (attrMatch && currentObj) {
+        currentObj[attrMatch[1]] = unquoteScalar(attrMatch[2]);
+      }
+    }
+    if (currentObj) items.push(currentObj);
+    result[key] = items;
+  }
+  return result;
+}
+
+function checkRecordStaleness(root: string, text: string, dirtyFiles: Set<string>): { stale: boolean; reasons: string[] } {
+  const reasons: string[] = [];
+  const fm = parseFrontmatter(text);
+
+  if (fm.__malformedCodeRefs) {
+    reasons.push("malformed code_refs frontmatter");
+  }
+
+  if (Array.isArray(fm.code_refs)) {
+    for (const ref of fm.code_refs) {
+      if (!ref || typeof ref !== "object" || typeof (ref as Record<string, unknown>).path !== "string") {
+        reasons.push("invalid code_ref entry");
+        continue;
+      }
+      const p = (ref as Record<string, unknown>).path as string;
+      const expectedHash = (ref as Record<string, unknown>).verified_hash;
+      try {
+        const abs = safeLocalFile(root, p);
+        if (typeof expectedHash !== "string" || !/^[0-9a-f]{8,}$/i.test(expectedHash)) {
+          reasons.push(`short or missing verified_hash for ${p} (require >= 8 hex chars)`);
+        } else {
+          const actual = sha256(readFileSync(abs));
+          if (!actual.toLowerCase().startsWith(expectedHash.toLowerCase())) {
+            reasons.push(`code_ref hash mismatch: ${p}`);
+          } else if (dirtyFiles.has(p)) {
+            reasons.push(`uncommitted change in referenced file: ${p}`);
+          }
+        }
+      } catch (err) {
+        reasons.push(`invalid or missing referenced file ${p}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+  }
+
+  if (Array.isArray(fm.evidence)) {
+    for (const ev of fm.evidence) {
+      if (typeof ev !== "string") continue;
+      try {
+        safeLocalFile(root, ev);
+        if (dirtyFiles.has(ev)) reasons.push(`uncommitted change in evidence file: ${ev}`);
+      } catch (err) {
+        reasons.push(`invalid or missing evidence file ${ev}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+  }
+  return { stale: reasons.length > 0, reasons };
+}
+
+const gitDirtyCache = new Map<string, { at: number; dirty: Set<string> }>();
+
+function gitDirtyFiles(root: string): Set<string> {
+  if (!existsSync(resolve(root, ".git"))) return new Set();
+  const now = Date.now();
+  const cached = gitDirtyCache.get(root);
+  if (cached && now - cached.at <= 2000) return cached.dirty;
+  try {
+    const out = execFileSync("git", ["status", "--porcelain"], { cwd: root, encoding: "utf8", timeout: 2000 });
+    const dirty = new Set<string>();
+    for (const line of out.split("\n")) {
+      if (line.length > 3) dirty.add(line.slice(3).trim());
+    }
+    gitDirtyCache.set(root, { at: now, dirty });
+    return dirty;
+  } catch {
+    return new Set();
+  }
+}
+
+export function classifyTask(query: string): "facts" | "behavior" | "evidence" | "maintenance" {
+  if (/^(?:please\s+)?(?:plan|update|implement|change|maintain|write a plan)\b/i.test(query)) return "maintenance";
+  if (
+    /\b(function|rejects?|accepts?|boundary|return|implemented|implementation|component|props|hook)\b/i.test(query) ||
+    /\b[a-z]{2,}[A-Z][a-zA-Z0-9]*\b/.test(query) ||
+    /\b[A-Z][a-z0-9]+(?:[A-Z][a-zA-Z0-9]*)+\b/.test(query) ||
+    /\b[a-z]+_[a-z0-9_]+\b/.test(query)
+  ) {
+    return "behavior";
+  }
+  if (/\b(evidence|observation|sandbox|replay|validated|validation|coverage|verified|E-[a-z0-9-]+)\b/i.test(query)) return "evidence";
+  return "facts";
+}
+
+export interface SessionSeen {
+  docs: Map<string, string>;
+  code: Map<string, string>;
+}
+
+const resolvedCatalogCache = new Map<string, { mtimeMs: number; files: { rel: string; abs: string }[] }>();
+
+function getVerifiedCodeFiles(realRoot: string, catalogPath: string, codeFiles: string[]): { rel: string; abs: string }[] {
+  const st = statSync(catalogPath);
+  const cached = resolvedCatalogCache.get(realRoot);
+  if (cached && cached.mtimeMs === st.mtimeMs) return cached.files;
+
+  const files: { rel: string; abs: string }[] = [];
+  for (const rel of codeFiles) {
+    try {
+      files.push({ rel, abs: safeLocalFile(realRoot, rel) });
+    } catch {
+      continue;
+    }
+  }
+  resolvedCatalogCache.set(realRoot, { mtimeMs: st.mtimeMs, files });
+  return files;
+}
+
+export function checkRepoDrift(root: string) {
+  const realRoot = realpathSync(root);
+  const dirty = gitDirtyFiles(realRoot);
+  const candidates = ["PROJECT.md", "docs/project/ARCHITECTURE.md"];
+  const decDir = resolve(realRoot, "docs/project/decisions");
+  if (existsSync(decDir)) {
+    for (const f of readdirSync(decDir).sort()) {
+      if (f.endsWith(".md")) candidates.push(`docs/project/decisions/${f}`);
+    }
+  }
+  const stale: { record: string; reasons: string[] }[] = [];
+  let checked = 0;
+  for (const rel of candidates) {
+    try {
+      const abs = safeLocalFile(realRoot, rel);
+      const text = readFileSync(abs, "utf8");
+      const fm = parseFrontmatter(text);
+      if (Array.isArray(fm.code_refs) || Array.isArray(fm.evidence)) checked++;
+      const d = checkRecordStaleness(realRoot, text, dirty);
+      if (d.stale) stale.push({ record: rel, reasons: d.reasons });
+    } catch {
+      continue;
+    }
+  }
+  return { schema: "record-drift/v1", valid: stale.length === 0, checked, stale };
+}
+
+export async function buildProjectContext(
+  root: string,
+  query: string,
+  budgetTokens = 4000,
+  sessionSeen?: SessionSeen,
+  dedup = false,
+) {
+  const realRoot = realpathSync(root);
+  const catalogPath = safeLocalFile(realRoot, "knowledge-project.json");
+  const catalog = JSON.parse(readFileSync(catalogPath, "utf8")) as {
+    projectId?: string;
+    codeFiles?: string[];
+    records?: { path: string; topics?: string[] }[];
+    evidenceFiles?: string[];
+  };
+
+  const dirty = gitDirtyFiles(realRoot);
+  const task = classifyTask(query);
+  const qTokens = tokenize(query);
+
+  // 1. Load & rank canonical records
+  const docMap = new Map<string, { topics: string[]; kind: string }>();
+  docMap.set("PROJECT.md", { topics: ["project", "status", "scope"], kind: "entry" });
+  const entryText = readFileSync(safeLocalFile(realRoot, "PROJECT.md"), "utf8");
+  const entryFm = parseFrontmatter(entryText);
+  for (const role of ["scope", "architecture", "roadmap", "decisions", "worklog"]) {
+    const p = entryFm[role];
+    if (typeof p === "string") docMap.set(p, { topics: [role], kind: "record" });
+  }
+  for (const r of catalog.records ?? []) {
+    if (r.path) docMap.set(r.path, { topics: r.topics ?? [], kind: "record" });
+  }
+  const decisionsDir = resolve(realRoot, "docs/project/decisions");
+  if (existsSync(decisionsDir)) {
+    for (const file of readdirSync(decisionsDir)) {
+      if (file.endsWith(".md")) {
+        const rel = `docs/project/decisions/${file}`;
+        if (!docMap.has(rel)) docMap.set(rel, { topics: ["decision"], kind: "decision" });
+      }
+    }
+  }
+
+  const docs: RecordDoc[] = [];
+  for (const [rel, meta] of docMap) {
+    try {
+      const abs = safeLocalFile(realRoot, rel);
+      const text = readFileSync(abs, "utf8");
+      const drift = checkRecordStaleness(realRoot, text, dirty);
+      docs.push({ path: rel, text, kind: meta.kind, topics: meta.topics, stale: drift.stale, staleReasons: drift.reasons });
+    } catch {
+      // Skip missing optional record
+    }
+  }
+
+  const explicitIds = new Set((query.match(/\bD-\d{4}\b/gi) ?? []).map(x => x.toUpperCase()));
+  const rankedDocs = docs
+    .filter(d => d.path !== "PROJECT.md")
+    .map(d => {
+      const topicTokens = tokenize(`${posix.basename(d.path, ".md")} ${d.topics.join(" ")}`);
+      const textTokens = tokenize(d.text.slice(0, 800));
+      const topicMatch = [...qTokens].filter(t => topicTokens.has(t)).length * 4;
+      const overlap = [...qTokens].filter(t => textTokens.has(t)).length;
+      const idMatch = [...explicitIds].some(id => d.path.toUpperCase().includes(id)) ? 20 : 0;
+      return { doc: d, score: topicMatch + overlap + idMatch };
+    })
+    .sort((a, b) => b.score - a.score || a.doc.path.localeCompare(b.doc.path));
+
+  const selectedDocs: RecordDoc[] = [];
+  const entryDoc = docs.find(d => d.path === "PROJECT.md");
+  if (entryDoc) selectedDocs.push(entryDoc);
+  for (const item of rankedDocs.slice(0, 3)) {
+    if (item.score > 0 || task === "facts" || task === "maintenance") selectedDocs.push(item.doc);
+  }
+
+  // 2. O(k) Inverted-index symbol lookup across ALL cataloged files (no 64-file cap!)
+  const codeFiles = catalog.codeFiles ?? [];
+  const symbolCandidates: { file: string; entry: SymbolEntry; score: number; abs: string }[] = [];
+  const runCodeSearch = task === "behavior" || task === "maintenance" || qTokens.size >= 2;
+  const resolvedFiles = runCodeSearch ? getVerifiedCodeFiles(realRoot, catalogPath, codeFiles) : [];
+
+  if (runCodeSearch) {
+    const candidates = await queryCandidateFiles(realRoot, resolvedFiles, qTokens, query);
+    for (const { rel, abs, ast } of candidates) {
+      const pathTokens = tokenize(rel);
+      for (const sym of ast.symbols) {
+        const symLower = sym.symbol.toLowerCase();
+        const escaped = sym.symbol.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const allowExact = sym.symbol.length >= 3 || (sym.symbol.length === 2 && !SHORT_STOPWORDS.has(symLower));
+        const exactMatch =
+          allowExact &&
+          new RegExp(`(?<![a-zA-Z0-9_])${escaped}(?![a-zA-Z0-9_])`, "i").test(query);
+        if (sym.parent && !exactMatch) continue; // Nested methods surface unless explicitly queried
+        const symTokens = tokenize(sym.symbol);
+        const exact = exactMatch ? 10 : 0;
+        const overlap = [...qTokens].filter(t => symTokens.has(t) || pathTokens.has(t)).length;
+        const score = exact + overlap;
+        if (score >= 2 || exact > 0) {
+          symbolCandidates.push({ file: rel, entry: sym, score, abs });
+        }
+      }
+    }
+    symbolCandidates.sort((a, b) => b.score - a.score || a.file.localeCompare(b.file) || a.entry.start - b.entry.start);
+  }
+
+  // 3. Package bounded records + complete code bodies + outlines for oversized symbols
+  const codeBlocks: CodeBlock[] = [];
+  const outlines: OutlinePreview[] = [];
+  const omitted: string[] = [];
+
+  const maxTotalBudgetChars = Math.max(250, budgetTokens * 4);
+  const maxDocChars = Math.min(12000, Math.floor(maxTotalBudgetChars * 0.75));
+  const boundedDocs: RecordDoc[] = [];
+  let usedDocChars = 0;
+  for (const doc of selectedDocs) {
+    if (boundedDocs.length === 0) {
+      if (doc.text.length > maxDocChars) {
+        const slicedText = `${doc.text.slice(0, Math.max(80, maxDocChars - 24))}\n...[truncated to budget]`;
+        boundedDocs.push({ ...doc, text: slicedText });
+        usedDocChars += slicedText.length;
+        omitted.push(`${doc.path}:truncated_to_budget`);
+      } else {
+        boundedDocs.push(doc);
+        usedDocChars += doc.text.length;
+      }
+      continue;
+    }
+    if (usedDocChars + doc.text.length > maxDocChars) {
+      omitted.push(`${doc.path}:record_exceeds_budget`);
+      continue;
+    }
+    boundedDocs.push(doc);
+    usedDocChars += doc.text.length;
+  }
+
+  const maxSymbols = 5;
+  const maxTotalLines = 240;
+  const maxTotalChars = Math.min(9000, Math.max(100, budgetTokens * 3));
+  let usedLines = 0;
+  let usedChars = 0;
+  let usedOutlineChars = 0;
+  const maxOutlines = 2;
+  const maxOutlineChars = 3500;
+
+  for (const cand of symbolCandidates.slice(0, maxSymbols)) {
+    let lines: string[];
+    try {
+      lines = readFileSync(cand.abs, "utf8").split(/\r?\n/);
+    } catch {
+      continue;
+    }
+    const slice = lines.slice(cand.entry.start - 1, cand.entry.end).join("\n");
+    const count = cand.entry.end - cand.entry.start + 1;
+    if (usedLines + count > maxTotalLines || usedChars + slice.length > maxTotalChars) {
+      omitted.push(`${cand.file}#${cand.entry.symbol}:complete_body_exceeds_budget`);
+      if (outlines.length < maxOutlines && usedOutlineChars < maxOutlineChars) {
+        let ast;
+        try {
+          ast = await getFileAst(cand.abs, cand.file);
+        } catch {
+          continue;
+        }
+        const inner = ast.symbols
+          .filter(s => s.parent === cand.entry.symbol)
+          .slice(0, 10)
+          .map(s => ({ symbol: s.symbol, kind: s.kind, start: s.start, end: s.end }));
+        const headPreview = lines
+          .slice(cand.entry.start - 1, Math.min(cand.entry.end, cand.entry.start + 19))
+          .join("\n");
+        const entry: OutlinePreview = {
+          path: cand.file,
+          symbol: cand.entry.symbol,
+          start: cand.entry.start,
+          end: cand.entry.end,
+          totalLines: count,
+          completeSymbol: false,
+          headPreview,
+          innerSymbols: inner,
+          note: "Use get_file_outline or read_code_range for targeted slices before editing.",
+        };
+        const estChars = JSON.stringify(entry).length;
+        if (usedOutlineChars + estChars <= maxOutlineChars || outlines.length === 0) {
+          outlines.push(entry);
+          usedOutlineChars += estChars;
+        }
+      }
+      continue;
+    }
+    usedLines += count;
+    usedChars += slice.length;
+    codeBlocks.push({
+      ref: `C${codeBlocks.length + 1}`,
+      path: cand.file,
+      symbol: cand.entry.symbol,
+      kind: cand.entry.kind,
+      start: cand.entry.start,
+      end: cand.entry.end,
+      text: slice,
+      completeSymbol: true,
+      directCalls: cand.entry.calls,
+    });
+  }
+
+  // 4. Cross-file callee resolution (bounded)
+  const chosenSet = new Set(codeBlocks.map(b => b.symbol));
+  const neededCallees = new Set<string>();
+  for (const b of codeBlocks) {
+    for (const callee of b.directCalls) {
+      if (!chosenSet.has(callee)) neededCallees.add(callee);
+    }
+  }
+  if (neededCallees.size > 0 && codeBlocks.length < maxSymbols) {
+    const calleeFiles = new Set<string>();
+    for (const c of neededCallees) {
+      const matches = await queryCandidateFiles(realRoot, resolvedFiles, new Set(), c);
+      for (const m of matches) calleeFiles.add(m.rel);
+    }
+    for (const rel of calleeFiles) {
+      if (codeBlocks.length >= maxSymbols || neededCallees.size === 0) break;
+      let abs: string;
+      let ast;
+      let lines: string[];
+      try {
+        abs = safeLocalFile(realRoot, rel);
+        ast = await getFileAst(abs, rel);
+        lines = readFileSync(abs, "utf8").split(/\r?\n/);
+      } catch {
+        continue;
+      }
+      for (const sym of ast.symbols) {
+        if (sym.parent || !neededCallees.has(sym.symbol)) continue;
+        const slice = lines.slice(sym.start - 1, sym.end).join("\n");
+        const count = sym.end - sym.start + 1;
+        if (usedLines + count > maxTotalLines || usedChars + slice.length > maxTotalChars) {
+          omitted.push(`${rel}#${sym.symbol}:complete_body_exceeds_budget`);
+          neededCallees.delete(sym.symbol);
+          continue;
+        }
+        usedLines += count;
+        usedChars += slice.length;
+        codeBlocks.push({
+          ref: `C${codeBlocks.length + 1}`,
+          path: rel,
+          symbol: sym.symbol,
+          kind: sym.kind,
+          start: sym.start,
+          end: sym.end,
+          text: slice,
+          completeSymbol: true,
+          directCalls: sym.calls,
+        });
+        chosenSet.add(sym.symbol);
+        neededCallees.delete(sym.symbol);
+        if (codeBlocks.length >= maxSymbols || neededCallees.size === 0) break;
+      }
+    }
+  }
+
+  const evidenceAlerts: { id: string; path: string; status: "stale" | "failed" }[] = [];
+  for (const evPath of catalog.evidenceFiles ?? []) {
+    try {
+      const absEv = safeLocalFile(realRoot, evPath);
+      const ev = JSON.parse(readFileSync(absEv, "utf8")) as {
+        id?: string;
+        outcome?: string;
+        sourceDigests?: Record<string, string>;
+      };
+      let stale = false;
+      for (const [srcRel, expected] of Object.entries(ev.sourceDigests ?? {})) {
+        try {
+          const actual = sha256(readFileSync(safeLocalFile(realRoot, srcRel)));
+          if (actual !== expected) stale = true;
+        } catch {
+          stale = true;
+        }
+      }
+      if (stale) {
+        evidenceAlerts.push({ id: ev.id ?? evPath, path: evPath, status: "stale" });
+      } else if (ev.outcome === "failed") {
+        evidenceAlerts.push({ id: ev.id ?? evPath, path: evPath, status: "failed" });
+      }
+    } catch {
+      // Skip malformed/missing evidence files
+    }
+  }
+
+  const formattedSources = boundedDocs.map((d, i) => {
+    const hash = sha256(d.text);
+    const seen = dedup && sessionSeen?.docs.get(d.path) === hash;
+    if (sessionSeen) sessionSeen.docs.set(d.path, hash);
+    return {
+      ref: `R${i}`,
+      path: d.path,
+      stale: d.stale,
+      ...(d.staleReasons.length ? { staleReasons: d.staleReasons } : {}),
+      ...(seen ? { alreadySentInSession: true } : { text: d.text }),
+    };
+  });
+
+  const formattedCode = codeBlocks.map(b => {
+    const key = `${b.path}#${b.symbol}`;
+    const hash = sha256(b.text);
+    const seen = dedup && sessionSeen?.code.get(key) === hash;
+    if (sessionSeen) sessionSeen.code.set(key, hash);
+    if (seen) {
+      return {
+        ref: b.ref,
+        path: b.path,
+        symbol: b.symbol,
+        kind: b.kind,
+        start: b.start,
+        end: b.end,
+        alreadySentInSession: true,
+      };
+    }
+    return b;
+  });
+
+  return {
+    schema: "knowledge-mcp-context/v1",
+    projectId: catalog.projectId ?? posix.basename(realRoot),
+    task,
+    query,
+    totalCatalogFiles: codeFiles.length,
+    sources: formattedSources,
+    code: formattedCode,
+    ...(outlines.length ? { outlines } : {}),
+    ...(evidenceAlerts.length ? { evidenceAlerts } : {}),
+    omitted,
+  };
+}

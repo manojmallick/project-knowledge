@@ -1,0 +1,450 @@
+import { createHash } from "node:crypto";
+import { readFileSync, statSync } from "node:fs";
+import { createRequire } from "node:module";
+import { extname } from "node:path";
+import ts from "typescript";
+import Parser from "web-tree-sitter";
+
+export interface SymbolEntry {
+  symbol: string;
+  kind: string;
+  start: number;
+  end: number;
+  parent?: string;
+  calls: string[];
+}
+
+export interface FileAstCache {
+  mtimeMs: number;
+  sha256: string;
+  totalLines: number;
+  symbols: SymbolEntry[];
+  tokens: string[];
+}
+
+export interface RepoSearchIndex {
+  tokenToFiles: Map<string, Set<string>>;
+  exactSymToFiles: Map<string, Set<string>>;
+  fileTokens: Map<string, string[]>;
+  fileSyms: Map<string, string[]>;
+  fileMeta: Map<string, { abs: string; mtimeMs: number }>;
+  lastSyncedAt: number;
+}
+
+const repoIndexes = new Map<string, RepoSearchIndex>();
+
+export function tokenizeText(text: string): string[] {
+  const spaced = text.replace(/([a-z0-9])([A-Z])/g, "$1 $2");
+  const stop = new Set([
+    "the", "and", "for", "with", "from", "that", "this", "what", "where", "how",
+    "does", "which", "function", "method", "class", "symbol", "implemented", "work",
+  ]);
+  return [...new Set((spaced.toLowerCase().match(/[a-z0-9]+/g) ?? []).filter(w => w.length > 2 && !stop.has(w)))];
+}
+
+const BUILTINS = new Set([
+  "String", "Number", "Boolean", "Object", "Array", "Date", "Error", "TypeError",
+  "RangeError", "JSON", "Math", "BigInt", "RegExp", "Promise", "Set", "Map",
+  "parseInt", "parseFloat", "isNaN", "console", "useState", "useEffect", "useMemo",
+  "useCallback", "useRef", "useContext",
+]);
+
+const cache = new Map<string, FileAstCache>();
+const require = createRequire(import.meta.url);
+let parserReady: Promise<void> | undefined;
+const langCache = new Map<string, Promise<Parser.Language>>();
+
+interface TreeSitterSpec {
+  wasm: string;
+  query: string;
+}
+
+const TS_LANG_SPECS: Record<string, TreeSitterSpec> = {
+  ".py": {
+    wasm: "tree-sitter-python.wasm",
+    query: `
+      (function_definition name: (identifier) @name) @def.function
+      (class_definition name: (identifier) @name) @def.class
+    `,
+  },
+  ".go": {
+    wasm: "tree-sitter-go.wasm",
+    query: `
+      (function_declaration name: (identifier) @name) @def.function
+      (method_declaration name: (field_identifier) @name) @def.method
+      (type_spec name: (type_identifier) @name) @def.type
+    `,
+  },
+  ".rs": {
+    wasm: "tree-sitter-rust.wasm",
+    query: `
+      (function_item name: (identifier) @name) @def.function
+      (struct_item name: (type_identifier) @name) @def.struct
+      (trait_item name: (type_identifier) @name) @def.trait
+      (impl_item type: (_) @name) @def.impl
+    `,
+  },
+  ".java": {
+    wasm: "tree-sitter-java.wasm",
+    query: `
+      (method_declaration name: (identifier) @name) @def.method
+      (constructor_declaration name: (identifier) @name) @def.constructor
+      (class_declaration name: (identifier) @name) @def.class
+      (interface_declaration name: (identifier) @name) @def.interface
+      (record_declaration name: (identifier) @name) @def.record
+      (enum_declaration name: (identifier) @name) @def.enum
+    `,
+  },
+  ".c": {
+    wasm: "tree-sitter-c.wasm",
+    query: `
+      (function_definition declarator: (function_declarator declarator: (identifier) @name)) @def.function
+      (struct_specifier name: (type_identifier) @name) @def.struct
+    `,
+  },
+  ".h": {
+    wasm: "tree-sitter-c.wasm",
+    query: `
+      (function_definition declarator: (function_declarator declarator: (identifier) @name)) @def.function
+      (struct_specifier name: (type_identifier) @name) @def.struct
+    `,
+  },
+  ".cpp": {
+    wasm: "tree-sitter-cpp.wasm",
+    query: `
+      (function_definition declarator: (function_declarator declarator: (identifier) @name)) @def.function
+      (function_definition declarator: (function_declarator declarator: (qualified_identifier name: (identifier) @name))) @def.function
+      (class_specifier name: (type_identifier) @name) @def.class
+    `,
+  },
+  ".sh": {
+    wasm: "tree-sitter-bash.wasm",
+    query: `
+      (function_definition name: (word) @name) @def.function
+    `,
+  },
+  ".bash": {
+    wasm: "tree-sitter-bash.wasm",
+    query: `
+      (function_definition name: (word) @name) @def.function
+    `,
+  },
+};
+
+export function sha256(text: string | Buffer): string {
+  return createHash("sha256").update(text).digest("hex");
+}
+
+function collectCalls(node: ts.Node): string[] {
+  const calls = new Set<string>();
+  const walk = (n: ts.Node): void => {
+    if (ts.isCallExpression(n)) {
+      if (ts.isIdentifier(n.expression) && !BUILTINS.has(n.expression.text)) {
+        calls.add(n.expression.text);
+      } else if (ts.isPropertyAccessExpression(n.expression) && !BUILTINS.has(n.expression.name.text)) {
+        calls.add(n.expression.name.text);
+      }
+    }
+    ts.forEachChild(n, walk);
+  };
+  walk(node);
+  return [...calls].sort();
+}
+
+function extractTsSymbols(filePath: string, text: string): SymbolEntry[] {
+  const isJsx = /\.[jt]sx$/i.test(filePath);
+  const sf = ts.createSourceFile(
+    filePath,
+    text,
+    ts.ScriptTarget.Latest,
+    true,
+    isJsx ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
+  );
+  const symbols: SymbolEntry[] = [];
+  const lineOf = (pos: number): number => sf.getLineAndCharacterOfPosition(pos).line + 1;
+
+  const visit = (node: ts.Node, parentName?: string): void => {
+    let name: string | undefined;
+    let kind: string | undefined;
+    let bodyNode: ts.Node | undefined;
+
+    if (ts.isFunctionDeclaration(node) && node.name && node.body) {
+      name = node.name.text;
+      kind = "function";
+      bodyNode = node.body;
+    } else if (ts.isMethodDeclaration(node) && ts.isIdentifier(node.name) && node.body) {
+      name = node.name.text;
+      kind = "method";
+      bodyNode = node.body;
+    } else if (ts.isClassDeclaration(node) && node.name) {
+      name = node.name.text;
+      kind = "class";
+      bodyNode = node;
+    } else if (ts.isInterfaceDeclaration(node)) {
+      name = node.name.text;
+      kind = "interface";
+    } else if (ts.isTypeAliasDeclaration(node)) {
+      name = node.name.text;
+      kind = "type";
+    } else if (
+      ts.isVariableDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      node.initializer &&
+      (ts.isArrowFunction(node.initializer) || ts.isFunctionExpression(node.initializer))
+    ) {
+      name = node.name.text;
+      kind = parentName ? "handler" : "function";
+      bodyNode = node.initializer.body;
+    } else if (ts.isReturnStatement(node) && parentName && node.expression && isJsx) {
+      const start = lineOf(node.getStart(sf));
+      const end = lineOf(Math.max(node.getStart(sf), node.getEnd() - 1));
+      if (end - start >= 15) {
+        symbols.push({
+          symbol: `${parentName}.render`,
+          kind: "jsx_return",
+          start,
+          end,
+          parent: parentName,
+          calls: [],
+        });
+      }
+    }
+
+    if (name && kind) {
+      const start = lineOf(node.getStart(sf));
+      const end = lineOf(Math.max(node.getStart(sf), node.getEnd() - 1));
+      symbols.push({
+        symbol: name,
+        kind,
+        start,
+        end,
+        ...(parentName ? { parent: parentName } : {}),
+        calls: bodyNode ? collectCalls(bodyNode) : [],
+      });
+      if (bodyNode && (kind === "function" || kind === "class" || kind === "method")) {
+        ts.forEachChild(bodyNode, child => visit(child, name));
+        return;
+      }
+    }
+    ts.forEachChild(node, child => visit(child, parentName));
+  };
+
+  visit(sf);
+  return symbols.sort((a, b) => a.start - b.start || a.symbol.localeCompare(b.symbol));
+}
+
+async function getTreeSitterLanguage(wasmFile: string): Promise<Parser.Language> {
+  if (!parserReady) parserReady = Parser.init();
+  await parserReady;
+  let pending = langCache.get(wasmFile);
+  if (!pending) {
+    const wasmPath = require.resolve(`tree-sitter-wasms/out/${wasmFile}`);
+    pending = Parser.Language.load(wasmPath);
+    langCache.set(wasmFile, pending);
+  }
+  return pending;
+}
+
+const CALL_STOPWORDS = new Set([
+  "if", "elif", "else", "for", "while", "switch", "case", "return", "sizeof",
+  "typeof", "await", "throw", "try", "except", "assert", "yield", "print",
+  "make", "len", "append", "panic", "new", "delete", "fmt", "match", "let",
+  "mut", "fn", "def", "struct", "impl", "type", "function", "const", "var",
+  "import", "export", "class", "catch", "def", "async",
+]);
+
+function extractCallsFromText(text: string, selfSymbol: string): string[] {
+  const calls = new Set<string>();
+  for (const m of text.matchAll(/\b([a-zA-Z_][a-zA-Z0-9_]*)\s*\(/g)) {
+    const name = m[1];
+    if (name !== selfSymbol && !CALL_STOPWORDS.has(name) && !BUILTINS.has(name)) {
+      calls.add(name);
+    }
+  }
+  return [...calls].sort();
+}
+
+async function extractTreeSitterSymbols(ext: string, text: string): Promise<SymbolEntry[]> {
+  const spec = TS_LANG_SPECS[ext];
+  if (!spec) return [];
+  const lang = await getTreeSitterLanguage(spec.wasm);
+  const parser = new Parser();
+  parser.setLanguage(lang);
+  const tree = parser.parse(text);
+  const query = lang.query(spec.query);
+  const matches = query.matches(tree.rootNode);
+  const symbols: SymbolEntry[] = [];
+
+  const containers: { symbol: string; start: number; end: number }[] = [];
+  for (const m of matches) {
+    const defCap = m.captures.find(c => c.name.startsWith("def."));
+    const nameCap = m.captures.find(c => c.name === "name");
+    if (!defCap || !nameCap) continue;
+    const kind = defCap.name.slice("def.".length);
+    const start = defCap.node.startPosition.row + 1;
+    const end = defCap.node.endPosition.row + 1;
+    if (kind === "impl") {
+      const cleanImpl = nameCap.node.text.replace(/<.*$/, "").trim();
+      containers.push({ symbol: cleanImpl, start, end });
+      continue;
+    }
+    if (kind === "class" && ext === ".py") {
+      containers.push({ symbol: nameCap.node.text, start, end });
+    }
+    if (ext === ".java" && (kind === "class" || kind === "interface" || kind === "record" || kind === "enum")) {
+      containers.push({ symbol: nameCap.node.text, start, end });
+    }
+    symbols.push({
+      symbol: nameCap.node.text,
+      kind,
+      start,
+      end,
+      calls: extractCallsFromText(defCap.node.text, nameCap.node.text),
+    });
+  }
+  for (const sym of symbols) {
+    if (sym.kind !== "function" && !(ext === ".java" && (sym.kind === "method" || sym.kind === "constructor"))) continue;
+    const enclosing = containers
+      .filter(c => sym.start > c.start && sym.end <= c.end && (c.symbol !== sym.symbol || sym.kind === "constructor"))
+      .sort((a, b) => (a.end - a.start) - (b.end - b.start))[0];
+    if (enclosing) sym.parent = enclosing.symbol;
+  }
+  query.delete();
+  tree.delete();
+  parser.delete();
+  return symbols.sort((a, b) => a.start - b.start || a.symbol.localeCompare(b.symbol));
+}
+
+export async function getFileAst(absPath: string, relPath: string): Promise<FileAstCache> {
+  const st = statSync(absPath);
+  const existing = cache.get(absPath);
+  if (existing && existing.mtimeMs === st.mtimeMs) {
+    return existing;
+  }
+  const text = readFileSync(absPath, "utf8");
+  const digest = sha256(text);
+  if (existing && existing.sha256 === digest) {
+    existing.mtimeMs = st.mtimeMs;
+    return existing;
+  }
+  const ext = extname(relPath).toLowerCase();
+  let symbols: SymbolEntry[] = [];
+  if ([".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"].includes(ext)) {
+    symbols = extractTsSymbols(relPath, text);
+  } else if (TS_LANG_SPECS[ext]) {
+    symbols = await extractTreeSitterSymbols(ext, text);
+  }
+  const entry: FileAstCache = {
+    mtimeMs: st.mtimeMs,
+    sha256: digest,
+    totalLines: text.split(/\r?\n/).length,
+    symbols,
+    tokens: [...new Set([...tokenizeText(relPath), ...symbols.flatMap(s => tokenizeText(s.symbol))])],
+  };
+  cache.set(absPath, entry);
+  return entry;
+}
+
+function removeFromRepoIndex(idx: RepoSearchIndex, relPath: string): void {
+  for (const tok of idx.fileTokens.get(relPath) ?? []) {
+    idx.tokenToFiles.get(tok)?.delete(relPath);
+  }
+  for (const sym of idx.fileSyms.get(relPath) ?? []) {
+    idx.exactSymToFiles.get(sym)?.delete(relPath);
+  }
+}
+
+function evictFile(idx: RepoSearchIndex, relPath: string, absPath?: string): void {
+  removeFromRepoIndex(idx, relPath);
+  idx.fileTokens.delete(relPath);
+  idx.fileSyms.delete(relPath);
+  const meta = idx.fileMeta.get(relPath);
+  idx.fileMeta.delete(relPath);
+  if (absPath) cache.delete(absPath);
+  if (meta) cache.delete(meta.abs);
+}
+
+export async function queryCandidateFiles(
+  rootKey: string,
+  files: { rel: string; abs: string }[],
+  qTokens: Set<string>,
+  query: string,
+): Promise<{ rel: string; abs: string; ast: FileAstCache }[]> {
+  let idx = repoIndexes.get(rootKey);
+  if (!idx) {
+    idx = {
+      tokenToFiles: new Map(),
+      exactSymToFiles: new Map(),
+      fileTokens: new Map(),
+      fileSyms: new Map(),
+      fileMeta: new Map(),
+      lastSyncedAt: 0,
+    };
+    repoIndexes.set(rootKey, idx);
+  }
+
+  const now = Date.now();
+  if (now - idx.lastSyncedAt > 1500) {
+    const currentRels = new Set(files.map(f => f.rel));
+    for (const cachedRel of [...idx.fileMeta.keys()]) {
+      if (!currentRels.has(cachedRel)) evictFile(idx, cachedRel);
+    }
+    for (const { rel, abs } of files) {
+      let st;
+      try {
+        st = statSync(abs);
+      } catch {
+        evictFile(idx, rel, abs);
+        continue;
+      }
+      const prev = idx.fileMeta.get(rel);
+      if (prev && prev.abs === abs && prev.mtimeMs === st.mtimeMs) continue;
+
+      try {
+        removeFromRepoIndex(idx, rel);
+        const ast = await getFileAst(abs, rel);
+        const symNames = [...new Set(ast.symbols.map(s => s.symbol.toLowerCase()))];
+        for (const tok of ast.tokens) {
+          let set = idx.tokenToFiles.get(tok);
+          if (!set) { set = new Set(); idx.tokenToFiles.set(tok, set); }
+          set.add(rel);
+        }
+        for (const sym of symNames) {
+          let set = idx.exactSymToFiles.get(sym);
+          if (!set) { set = new Set(); idx.exactSymToFiles.set(sym, set); }
+          set.add(rel);
+        }
+        idx.fileTokens.set(rel, ast.tokens);
+        idx.fileSyms.set(rel, symNames);
+        idx.fileMeta.set(rel, { abs, mtimeMs: st.mtimeMs });
+      } catch {
+        evictFile(idx, rel, abs);
+      }
+    }
+    idx.lastSyncedAt = now;
+  }
+
+  const candidateRels = new Set<string>();
+  for (const tok of qTokens) {
+    for (const rel of idx.tokenToFiles.get(tok) ?? []) candidateRels.add(rel);
+  }
+  const queryWords = new Set((query.toLowerCase().match(/[a-z0-9_]+/g) ?? []).filter(w => w.length >= 2));
+  for (const w of queryWords) {
+    for (const rel of idx.exactSymToFiles.get(w) ?? []) candidateRels.add(rel);
+  }
+
+  const out: { rel: string; abs: string; ast: FileAstCache }[] = [];
+  for (const rel of candidateRels) {
+    const meta = idx.fileMeta.get(rel);
+    if (!meta) continue;
+    try {
+      statSync(meta.abs);
+    } catch {
+      evictFile(idx, rel, meta.abs);
+      continue;
+    }
+    const ast = cache.get(meta.abs);
+    if (ast) out.push({ rel, abs: meta.abs, ast });
+  }
+  return out;
+}

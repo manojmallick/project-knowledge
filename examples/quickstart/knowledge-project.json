@@ -1,0 +1,23 @@
+{
+  "schema": "knowledge-project/v1",
+  "projectId": "quickstart-example",
+  "sourceRoots": [
+    "src"
+  ],
+  "codeFiles": [
+    "src/batch.py",
+    "src/calc.py",
+    "src/service.ts",
+    "src/utils.ts"
+  ],
+  "records": [
+    {
+      "path": "docs/project/decisions/D-0001-project-setup.md",
+      "topics": [
+        "setup",
+        "decision"
+      ]
+    }
+  ],
+  "evidenceFiles": []
+}

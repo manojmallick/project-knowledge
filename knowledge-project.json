@@ -1,0 +1,32 @@
+{
+  "schema": "knowledge-project/v1",
+  "projectId": "project-knowledge",
+  "sourceRoots": [
+    "packages/mcp-server/src"
+  ],
+  "codeFiles": [
+    "packages/mcp-server/src/ast.ts",
+    "packages/mcp-server/src/cli.ts",
+    "packages/mcp-server/src/index.ts",
+    "packages/mcp-server/src/records.ts"
+  ],
+  "records": [
+    {
+      "path": "docs/project/SCOPE.md",
+      "topics": ["scope"]
+    },
+    {
+      "path": "docs/project/ARCHITECTURE.md",
+      "topics": ["architecture"]
+    },
+    {
+      "path": "docs/project/ROADMAP.md",
+      "topics": ["roadmap"]
+    },
+    {
+      "path": "docs/project/DECISIONS.md",
+      "topics": ["decisions"]
+    }
+  ],
+  "evidenceFiles": []
+}

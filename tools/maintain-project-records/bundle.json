@@ -1,0 +1,21 @@
+{
+  "format": "project-records-skill-bundle/v1",
+  "name": "maintain-project-records",
+  "version": "1.0.0",
+  "requires": "Python >=3.10, standard library",
+  "project_data_included": false,
+  "files": {
+    "SKILL.md": "f16cf19a36544736fa1513e66ab8fa59db31daeddd827ca2445e5c6a3dc1fc6a",
+    "agents/openai.yaml": "4760e845b9b30aa1babd56d3bd3ed54dba26f9be97bf558f99d4d68d93886a0d",
+    "assets/templates/architecture.md.tmpl": "df509e437e765e73f3a27769c4f9635535239151b848ed6f21e960a175af922e",
+    "assets/templates/decision.md.tmpl": "2aab084bad4bca6a164757fd400dfabf4dc2cbef2578763e96d71e600b49fad5",
+    "assets/templates/decisions.md.tmpl": "32f48d0800bb15383e35f6de48f26365293743bbe13654f09df00505a9fd5c6d",
+    "assets/templates/project.md.tmpl": "7d1d51575a20c29fd5aedf01b4269ad1be2b19a7c09ea61bfea603f55a657ad9",
+    "assets/templates/roadmap.md.tmpl": "452affb9a06d1cd73cd21d9cbc4ba1f80cbad48ba3b716e4a9a00799cf8c6848",
+    "assets/templates/scope.md.tmpl": "d4fcc6dd5a1bbc60c4bf83455fc7da29643589ea2d6f99ec6ac91442654b4a0d",
+    "assets/templates/worklog.md.tmpl": "39ef5d36cf53d865cd48156fc389dc643e600b79fc13f6c6c5e4ce01f81fb496",
+    "references/FORMAT.md": "f30f77e267be91b60ecba3cac61d503df0762f383450dcd6a4e75e9b480acd7d",
+    "scripts/project_records.py": "11ae55a727ffabd6ea7aa3437f79c791b0bd1a3ccd863c5fbfae6a7733d9b47b",
+    "scripts/test_project_records.py": "836e8daf23354aba63b72cd8827d1932c3eb96c1f000127c5901fd3811a052cc"
+  }
+}

@@ -1,0 +1,24 @@
+---
+schema: "project-records/v1"
+kind: "project"
+id: "{{PROJECT_ID}}"
+updated: "{{DATE}}"
+baseline: "unconfirmed"
+scope: "{{SCOPE}}"
+architecture: "docs/project/ARCHITECTURE.md"
+roadmap: "docs/project/ROADMAP.md"
+decisions: "docs/project/DECISIONS.md"
+worklog: "docs/project/work/{{MONTH}}.md"
+---
+# {{NAME}}
+
+Objective, approval baseline and implementation: unknown; populate from source evidence.
+Execution permissions come from current user instructions, not this bootstrap.
+
+## Next actions
+
+1. Identify the approved scope and latest evidence.
+2. Record actual architecture and requirement states.
+3. Resolve source conflicts, then validate records.
+
+Read only the metadata-linked topic needed for the task; use the project's retrieval tool for code.

@@ -1,0 +1,8 @@
+{
+  "schema": "knowledge-project/v1",
+  "projectId": "tsx-fixture",
+  "sourceRoots": ["src"],
+  "codeFiles": ["src/WidgetCard.tsx"],
+  "records": [],
+  "evidenceFiles": []
+}

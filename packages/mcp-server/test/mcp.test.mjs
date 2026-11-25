@@ -1,0 +1,340 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { mkdtempSync, mkdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import test from "node:test";
+import { classifyTask } from "../dist/records.js";
+
+const SERVER_DIST = resolve("dist/index.js");
+const QUICKSTART_DIR = resolve("../../examples/quickstart");
+
+function runMcpSession(projectDir, calls) {
+  return new Promise((resolvePromise, reject) => {
+    const child = spawn("node", [SERVER_DIST, "--project", projectDir], { stdio: ["pipe", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", chunk => { stdout += chunk.toString(); });
+    child.stderr.on("data", chunk => { stderr += chunk.toString(); });
+    child.on("error", reject);
+    child.on("close", code => {
+      if (code !== 0) return reject(new Error(`Server exited ${code}: ${stderr}`));
+      const lines = stdout.split("\n").filter(Boolean).map(l => JSON.parse(l));
+      const byId = new Map(lines.filter(l => l.id !== undefined).map(l => [l.id, l]));
+      resolvePromise([byId.get(1), byId.get(2), ...calls.map((_, i) => byId.get(10 + i))]);
+    });
+
+    const msgs = [
+      { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "test", version: "1.0" } } },
+      { jsonrpc: "2.0", method: "notifications/initialized" },
+      { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} },
+      ...calls.map((c, i) => ({ jsonrpc: "2.0", id: 10 + i, method: "tools/call", params: c })),
+    ];
+    for (const m of msgs) child.stdin.write(JSON.stringify(m) + "\n");
+    child.stdin.end();
+  });
+}
+
+function makeTsxFixture() {
+  const dir = mkdtempSync(join(tmpdir(), "mcp-tsx-fixture-"));
+  mkdirSync(join(dir, "src"), { recursive: true });
+  writeFileSync(join(dir, "PROJECT.md"), "---\nschema: \"project-records/v1\"\nkind: \"project\"\nid: \"tsx-fixture\"\n---\n# TSX Fixture\n");
+  writeFileSync(join(dir, "knowledge-project.json"), JSON.stringify({
+    schema: "knowledge-project/v1",
+    projectId: "tsx-fixture",
+    codeFiles: ["src/WidgetCard.tsx"],
+  }));
+  const lines = [
+    "import React, { useState } from 'react';",
+    "export interface WidgetCardProps { title: string; }",
+    "export function WidgetCard({ title }: WidgetCardProps) {",
+    "  const [count, setCount] = useState(0);",
+    "  const handleIncrement = () => {",
+    "    setCount(c => c + 1);",
+    "  };",
+    "  return (",
+    "    <div>",
+    ...Array.from({ length: 320 }, (_, i) => `      <p key={${i}}>{title} {count}</p>`),
+    "    </div>",
+    "  );",
+    "}",
+  ];
+  writeFileSync(join(dir, "src/WidgetCard.tsx"), lines.join("\n") + "\n");
+  return dir;
+}
+
+test("unified TypeScript MCP server works on quickstart (TS + Python)", async () => {
+  const responses = await runMcpSession(QUICKSTART_DIR, [
+    { name: "get_project_context", arguments: { query: "Where is calculateBudget?" } },
+    { name: "get_file_outline", arguments: { path: "src/calc.py" } },
+    { name: "read_code_range", arguments: { path: "src/service.ts", start: 1, end: 15 } },
+    { name: "read_code_range", arguments: { path: "../secret.txt", start: 1, end: 5 } },
+  ]);
+
+  const tools = responses[1].result.tools.map(t => t.name);
+  assert.deepEqual(tools, ["get_project_context", "get_file_outline", "read_code_range"]);
+
+  const ctx = JSON.parse(responses[2].result.content[0].text);
+  assert.equal(ctx.schema, "knowledge-mcp-context/v1");
+  assert.ok(ctx.code.some(c => c.symbol === "calculateBudget"));
+
+  const pyOutline = JSON.parse(responses[3].result.content[0].text);
+  assert.ok(pyOutline.symbols.some(s => s.symbol === "calculate_discount"));
+
+  const slice = JSON.parse(responses[4].result.content[0].text);
+  assert.equal(slice.path, "src/service.ts");
+  assert.ok(slice.text.length > 0);
+
+  assert.equal(responses[5].result.isError, true);
+});
+
+test("unified TypeScript MCP server handles TSX fixture outlines and range slicing", async () => {
+  const dir = makeTsxFixture();
+  try {
+    const responses = await runMcpSession(dir, [
+      { name: "get_project_context", arguments: { query: "How does WidgetCard work?" } },
+      { name: "get_file_outline", arguments: { path: "src/WidgetCard.tsx" } },
+      { name: "read_code_range", arguments: { path: "src/WidgetCard.tsx", start: 1, end: 12 } },
+    ]);
+
+    const ctx = JSON.parse(responses[2].result.content[0].text);
+    assert.equal(ctx.totalCatalogFiles, 1);
+    assert.ok(ctx.outlines?.some(o => o.symbol === "WidgetCard"), "expected WidgetCard outline");
+
+    const tsxOutline = JSON.parse(responses[3].result.content[0].text);
+    assert.ok(tsxOutline.symbols.some(s => s.symbol === "WidgetCard"));
+    assert.ok(tsxOutline.symbols.some(s => s.parent === "WidgetCard"), "expected nested inner symbols in TSX");
+
+    const slice = JSON.parse(responses[4].result.content[0].text);
+    assert.ok(slice.text.includes("WidgetCard"));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("unified TypeScript MCP server extracts polyglot Go, Rust, and Bash AST outlines", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mcp-polyglot-"));
+  try {
+    mkdirSync(join(dir, "src"), { recursive: true });
+    writeFileSync(join(dir, "PROJECT.md"), "---\nschema: \"project-records/v1\"\nkind: \"project\"\nid: \"polyglot\"\n---\n# Polyglot\n");
+    writeFileSync(join(dir, "knowledge-project.json"), JSON.stringify({
+      schema: "knowledge-project/v1",
+      projectId: "polyglot",
+      codeFiles: ["src/main.go", "src/lib.rs", "src/run.sh"],
+    }));
+    writeFileSync(join(dir, "src/main.go"), "package main\nfunc compute(x int) int {\n\treturn x + 1\n}\n");
+    writeFileSync(join(dir, "src/lib.rs"), "pub struct Meter { val: i32 }\npub fn read_meter(m: &Meter) -> i32 {\n    #[allow(unused)]\n    m.val\n}\n");
+    writeFileSync(join(dir, "src/run.sh"), "#!/usr/bin/env bash\nrun_job() {\n  echo ok\n}\n");
+
+    const responses = await runMcpSession(dir, [
+      { name: "get_file_outline", arguments: { path: "src/main.go" } },
+      { name: "get_file_outline", arguments: { path: "src/lib.rs" } },
+      { name: "get_file_outline", arguments: { path: "src/run.sh" } },
+    ]);
+
+    const goOut = JSON.parse(responses[2].result.content[0].text);
+    assert.ok(goOut.symbols.some(s => s.symbol === "compute" && s.kind === "function"));
+
+    const rsOut = JSON.parse(responses[3].result.content[0].text);
+    assert.ok(rsOut.symbols.some(s => s.symbol === "Meter" && s.kind === "struct"));
+    assert.ok(rsOut.symbols.some(s => s.symbol === "read_meter" && s.kind === "function"));
+
+    const shOut = JSON.parse(responses[4].result.content[0].text);
+    assert.ok(shOut.symbols.some(s => s.symbol === "run_job" && s.kind === "function"));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Stage 2 #13: repeat get_project_context returns full text by default; dedup=true omits unchanged", async () => {
+  const responses = await runMcpSession(QUICKSTART_DIR, [
+    { name: "get_project_context", arguments: { query: "Where is calculateBudget?" } },
+    { name: "get_project_context", arguments: { query: "Where is calculateBudget?" } },
+    { name: "get_project_context", arguments: { query: "Where is calculateBudget?", dedup: true } },
+  ]);
+
+  const first = JSON.parse(responses[2].result.content[0].text);
+  const secondDefault = JSON.parse(responses[3].result.content[0].text);
+  const thirdDedup = JSON.parse(responses[4].result.content[0].text);
+
+  assert.ok(first.sources[0].text.length > 0);
+  assert.ok(secondDefault.sources[0].text.length > 0, "repeat call should return full text by default");
+  assert.ok(secondDefault.code[0].text.length > 0, "repeat call should return full code text by default");
+  assert.equal(thirdDedup.sources[0].alreadySentInSession, true);
+  assert.equal(thirdDedup.sources[0].text, undefined);
+  assert.equal(thirdDedup.code[0].alreadySentInSession, true);
+  assert.equal(thirdDedup.code[0].text, undefined);
+});
+
+test("Stage 2 #1: missing catalogued file deleted mid-session does not crash", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mcp-deleted-"));
+  try {
+    mkdirSync(join(dir, "src"), { recursive: true });
+    writeFileSync(join(dir, "PROJECT.md"), "---\nschema: \"project-records/v1\"\nkind: \"project\"\nid: \"del\"\n---\n# Del\n");
+    writeFileSync(join(dir, "src/keep.ts"), "export function keepAlive() { return 1; }\n");
+    writeFileSync(join(dir, "src/temp.ts"), "export function tempGone() { return 2; }\n");
+    writeFileSync(join(dir, "knowledge-project.json"), JSON.stringify({
+      schema: "knowledge-project/v1",
+      projectId: "del",
+      codeFiles: ["src/keep.ts", "src/temp.ts"],
+    }));
+
+    const child = spawn("node", [SERVER_DIST, "--project", dir], { stdio: ["pipe", "pipe", "pipe"] });
+    const send = obj => child.stdin.write(JSON.stringify(obj) + "\n");
+    const lines = [];
+    const waitReply = id => new Promise((res, rej) => {
+      const check = () => {
+        const hit = lines.find(l => l.id === id);
+        if (hit) return res(hit);
+        setTimeout(check, 10);
+      };
+      setTimeout(() => rej(new Error(`timeout ${id}`)), 5000);
+      check();
+    });
+    let buf = "";
+    child.stdout.on("data", d => {
+      buf += d.toString();
+      const parts = buf.split("\n");
+      buf = parts.pop() ?? "";
+      for (const p of parts) if (p.trim()) lines.push(JSON.parse(p));
+    });
+
+    send({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "t", version: "1" } } });
+    await waitReply(1);
+    send({ jsonrpc: "2.0", method: "notifications/initialized" });
+    send({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "get_project_context", arguments: { query: "Where is tempGone?" } } });
+    const r1 = await waitReply(2);
+    assert.ok(JSON.parse(r1.result.content[0].text).code.some(c => c.symbol === "tempGone"));
+
+    unlinkSync(join(dir, "src/temp.ts"));
+    send({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "get_project_context", arguments: { query: "Where is tempGone or keepAlive?" } } });
+    const r2 = await waitReply(3);
+    assert.equal(r2.result.isError, undefined);
+    const ctx2 = JSON.parse(r2.result.content[0].text);
+    assert.ok(!ctx2.code.some(c => c.symbol === "tempGone"));
+
+    child.stdin.end();
+    child.kill();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Stage 2 #2 & #3: integer bounds, <=250 lines, catalog-only reads, and size limit", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mcp-bounds-"));
+  try {
+    mkdirSync(join(dir, "src"), { recursive: true });
+    mkdirSync(join(dir, "config"), { recursive: true });
+    writeFileSync(join(dir, "PROJECT.md"), "---\nschema: \"project-records/v1\"\nkind: \"project\"\nid: \"bounds\"\n---\n# Bounds\n");
+    writeFileSync(join(dir, "src/big.ts"), Array.from({ length: 260 }, (_, i) => `export const v${i} = ${i};`).join("\n") + "\n");
+    writeFileSync(join(dir, "src/oversized.ts"), "export const x = '" + "a".repeat(300 * 1024) + "';\n");
+    writeFileSync(join(dir, "config/secrets.json"), JSON.stringify({ apiKey: "do-not-read" }));
+    writeFileSync(join(dir, "knowledge-project.json"), JSON.stringify({
+      schema: "knowledge-project/v1",
+      projectId: "bounds",
+      codeFiles: ["src/big.ts", "src/oversized.ts"],
+    }));
+
+    const responses = await runMcpSession(dir, [
+      { name: "read_code_range", arguments: { path: "src/big.ts", start: "x", end: 10 } },
+      { name: "read_code_range", arguments: { path: "src/big.ts", start: 1, end: 251 } },
+      { name: "read_code_range", arguments: { path: "src/big.ts", start: 1, end: 250 } },
+      { name: "read_code_range", arguments: { path: "config/secrets.json", start: 1, end: 1 } },
+      { name: "get_file_outline", arguments: { path: "config/secrets.json" } },
+      { name: "read_code_range", arguments: { path: "src/oversized.ts", start: 1, end: 1 } },
+    ]);
+
+    assert.equal(responses[2].result.isError, true, "start: 'x' must fail");
+    assert.equal(responses[3].result.isError, true, "251 lines must fail");
+    assert.equal(responses[4].result.isError, undefined, "250 lines must pass");
+    assert.equal(responses[5].result.isError, true, "uncatalogued secrets.json range must fail");
+    assert.equal(responses[6].result.isError, true, "uncatalogued secrets.json outline must fail");
+    assert.equal(responses[7].result.isError, true, "oversized file must fail");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Stage 2 #4, #5, #6, #7: record budget omissions, CRLF/block YAML, short hash, and path traversal", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mcp-drift-rules-"));
+  try {
+    mkdirSync(join(dir, "src"), { recursive: true });
+    mkdirSync(join(dir, "docs/project/decisions"), { recursive: true });
+    writeFileSync(join(dir, "src/app.ts"), "export function runApp() { return 42; }\n");
+    writeFileSync(join(dir, "PROJECT.md"), "---\nschema: \"project-records/v1\"\nkind: \"project\"\nid: \"rules\"\ndecisions: \"docs/project/DECISIONS.md\"\n---\n# Rules\n");
+    writeFileSync(join(dir, "docs/project/DECISIONS.md"), "# Decisions\n" + "Long filler line. ".repeat(80) + "\n");
+    writeFileSync(
+      join(dir, "docs/project/decisions/D-0001-crlf.md"),
+      "---\r\nschema: \"project-records/v1\"\r\nid: \"D-0001\"\r\ncode_refs: [{\"path\": \"src/app.ts\", \"verified_hash\": \"deadbeef0000\"}]\r\n---\r\n# D-0001\r\n",
+    );
+    writeFileSync(
+      join(dir, "docs/project/decisions/D-0002-block.md"),
+      "---\nschema: \"project-records/v1\"\nid: \"D-0002\"\ncode_refs:\n  - path: src/app.ts\n    verified_hash: abc\nevidence:\n  - ../outside.txt\n---\n# D-0002\n",
+    );
+    writeFileSync(join(dir, "knowledge-project.json"), JSON.stringify({
+      schema: "knowledge-project/v1",
+      projectId: "rules",
+      codeFiles: ["src/app.ts"],
+      records: [{ path: "docs/project/DECISIONS.md", topics: ["decisions"] }],
+    }));
+
+    const responses = await runMcpSession(dir, [
+      { name: "get_project_context", arguments: { query: "What are D-0001 and D-0002 decisions?", budget: 100 } },
+      { name: "get_project_context", arguments: { query: "Check D-0001 and D-0002", budget: 4000 } },
+    ]);
+
+    const bounded = JSON.parse(responses[2].result.content[0].text);
+    assert.ok(bounded.omitted.some(o => o.includes("record_exceeds_budget")), "budget=100 must omit oversized records");
+
+    const full = JSON.parse(responses[3].result.content[0].text);
+    const d1 = full.sources.find(s => s.path.includes("D-0001"));
+    const d2 = full.sources.find(s => s.path.includes("D-0002"));
+    assert.equal(d1?.stale, true, "CRLF wrong hash must be flagged stale");
+    assert.equal(d2?.stale, true, "block YAML short hash and ../ evidence must be flagged stale");
+    assert.ok(d2.staleReasons.some(r => r.includes("short") || r.includes("verified_hash")));
+    assert.ok(d2.staleReasons.some(r => r.includes("outside") || r.includes("Unsafe")));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Stage 2 #11: Java fixture extracts constructors, records, enums, and class parents", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mcp-java-"));
+  try {
+    mkdirSync(join(dir, "src"), { recursive: true });
+    writeFileSync(join(dir, "PROJECT.md"), "---\nschema: \"project-records/v1\"\nkind: \"project\"\nid: \"java\"\n---\n# Java\n");
+    writeFileSync(join(dir, "src/Sample.java"), [
+      "public enum Mode { FAST, SAFE }",
+      "public record Point(int x, int y) {}",
+      "public class Calc {",
+      "  public Calc() {}",
+      "  public int add(int a, int b) { return a + b; }",
+      "}",
+    ].join("\n") + "\n");
+    writeFileSync(join(dir, "knowledge-project.json"), JSON.stringify({
+      schema: "knowledge-project/v1",
+      projectId: "java",
+      codeFiles: ["src/Sample.java"],
+    }));
+
+    const responses = await runMcpSession(dir, [
+      { name: "get_file_outline", arguments: { path: "src/Sample.java" } },
+    ]);
+    const outline = JSON.parse(responses[2].result.content[0].text);
+    const byKindAndName = (name, kind) => outline.symbols.find(s => s.symbol === name && s.kind === kind);
+    assert.ok(byKindAndName("Mode", "enum"));
+    assert.ok(byKindAndName("Point", "record"));
+    assert.ok(byKindAndName("Calc", "class"));
+    assert.equal(byKindAndName("Calc", "constructor")?.parent, "Calc");
+    assert.equal(byKindAndName("add", "method")?.parent, "Calc");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Stage 2 #12: routing sends snake_case and PascalCase to behavior, not iPhone", () => {
+  assert.equal(classifyTask("Where is process_batch_discounts?"), "behavior");
+  assert.equal(classifyTask("Explain BuildingPassportCard"), "behavior");
+  assert.equal(classifyTask("What does calculateBudget do?"), "behavior");
+  assert.equal(classifyTask("Does this support iPhone users?"), "facts");
+});

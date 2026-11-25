@@ -1,0 +1,590 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Project Knowledge — Guide &amp; Reference</title>
+  <style>
+    :root {
+      --bg: #0c0e13;
+      --surface: #12151e;
+      --surface-2: #181c28;
+      --border: #252b3b;
+      --text: #eaedf3;
+      --muted: #939bb0;
+      --accent: #6aa6ff;
+      --accent-soft: rgba(106, 166, 255, 0.14);
+      --code-bg: #151923;
+    }
+    [data-theme="light"] {
+      --bg: #ffffff;
+      --surface: #f7f8fa;
+      --surface-2: #eef0f5;
+      --border: #e1e5ee;
+      --text: #171a21;
+      --muted: #5a6375;
+      --accent: #1d63dc;
+      --accent-soft: rgba(29, 99, 220, 0.1);
+      --code-bg: #f3f5f9;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.65;
+    }
+    /* Top Navbar */
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      height: 56px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 24px;
+      gap: 16px;
+    }
+    .header-left, .header-right { display: flex; align-items: center; gap: 18px; }
+    .brand {
+      font-weight: 700;
+      font-size: 15px;
+      color: var(--text);
+      text-decoration: none;
+      letter-spacing: -0.01em;
+    }
+    .top-link {
+      color: var(--muted);
+      text-decoration: none;
+      font-size: 14px;
+      font-weight: 500;
+    }
+    .top-link:hover, .top-link.active { color: var(--text); }
+    .search-box {
+      position: relative;
+      display: flex;
+      align-items: center;
+    }
+    .search-box input {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 6px;
+      padding: 6px 10px;
+      font-size: 13px;
+      width: 210px;
+      outline: none;
+    }
+    .search-box input:focus { border-color: var(--accent); }
+    .search-results {
+      position: absolute;
+      top: 36px;
+      right: 0;
+      width: 280px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+      display: none;
+      overflow: hidden;
+    }
+    .search-results.open { display: block; }
+    .search-results a {
+      display: block;
+      padding: 8px 12px;
+      color: var(--text);
+      text-decoration: none;
+      font-size: 13px;
+      border-bottom: 1px solid var(--border);
+    }
+    .search-results a:last-child { border-bottom: none; }
+    .search-results a:hover { background: var(--accent-soft); }
+    .search-results small { display: block; color: var(--muted); font-size: 11px; }
+    .btn {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 6px;
+      padding: 5px 10px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .btn:hover { border-color: var(--accent); }
+
+    /* 3-Column Starlight Layout */
+    .layout {
+      display: grid;
+      grid-template-columns: 260px minmax(0, 1fr) 230px;
+      max-width: 1400px;
+      margin: 0 auto;
+      min-height: calc(100vh - 56px);
+    }
+    aside.left {
+      border-right: 1px solid var(--border);
+      padding: 24px 16px;
+      position: sticky;
+      top: 56px;
+      height: calc(100vh - 56px);
+      overflow-y: auto;
+    }
+    .nav-group {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--muted);
+      margin: 18px 0 8px 10px;
+    }
+    .nav-group:first-child { margin-top: 0; }
+    aside.left a.nav-link {
+      display: block;
+      padding: 6px 10px;
+      border-radius: 6px;
+      color: var(--muted);
+      text-decoration: none;
+      font-size: 14px;
+      margin-bottom: 2px;
+    }
+    aside.left a.nav-link:hover { background: var(--surface-2); color: var(--text); }
+    aside.left a.nav-link.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+
+    main {
+      padding: 36px 48px 72px;
+      max-width: 840px;
+      width: 100%;
+    }
+    h1, h2, h3 { line-height: 1.25; margin-top: 1.7em; scroll-margin-top: 76px; }
+    h1 { margin-top: 0; font-size: 32px; border-bottom: 1px solid var(--border); padding-bottom: 12px; }
+    h2 { font-size: 21px; border-bottom: 1px solid var(--border); padding-bottom: 6px; }
+    a { color: var(--accent); }
+    code {
+      background: var(--code-bg);
+      padding: 2px 6px;
+      border-radius: 4px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.88em;
+    }
+    pre {
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 14px 16px;
+      overflow-x: auto;
+      position: relative;
+    }
+    pre code { background: none; padding: 0; }
+    table { width: 100%; border-collapse: collapse; margin: 18px 0; font-size: 14px; }
+    th, td { border: 1px solid var(--border); padding: 9px 12px; text-align: left; }
+    th { background: var(--surface); }
+    hr { border: none; border-top: 1px solid var(--border); margin: 28px 0; }
+
+    .pager {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 14px;
+      margin-top: 48px;
+      padding-top: 24px;
+      border-top: 1px solid var(--border);
+    }
+    .pager a {
+      display: block;
+      padding: 12px 16px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      text-decoration: none;
+      background: var(--surface);
+    }
+    .pager a:hover { border-color: var(--accent); }
+    .pager small { display: block; color: var(--muted); font-size: 12px; }
+    .pager strong { color: var(--text); font-size: 14px; }
+    .pager .next { text-align: right; }
+
+    /* Right Sidebar (On this page) */
+    aside.right {
+      padding: 28px 18px;
+      position: sticky;
+      top: 56px;
+      height: calc(100vh - 56px);
+      overflow-y: auto;
+      border-left: 1px solid var(--border);
+      font-size: 13px;
+    }
+    .toc-title {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--muted);
+      margin-bottom: 10px;
+    }
+    #toc a {
+      display: block;
+      color: var(--muted);
+      text-decoration: none;
+      padding: 3px 0;
+    }
+    #toc a:hover { color: var(--text); }
+    #toc a.toc-h3 { padding-left: 12px; font-size: 12px; }
+    .page-actions {
+      margin-top: 22px;
+      padding-top: 16px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    /* Landing Page */
+    .landing {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 56px 28px 96px;
+    }
+    .hero {
+      text-align: center;
+      max-width: 780px;
+      margin: 0 auto 48px;
+    }
+    .badge {
+      display: inline-block;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--accent);
+      background: var(--accent-soft);
+      border: 1px solid var(--border);
+      padding: 4px 12px;
+      border-radius: 999px;
+      margin-bottom: 18px;
+    }
+    .hero h1 {
+      border: none;
+      font-size: clamp(32px, 5vw, 48px);
+      letter-spacing: -0.025em;
+      margin: 0 0 16px;
+      padding: 0;
+    }
+    .hero p {
+      font-size: 18px;
+      color: var(--muted);
+      margin: 0 0 28px;
+    }
+    .cta-row {
+      display: flex;
+      justify-content: center;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+    .cta-primary {
+      background: var(--accent);
+      color: #0b0e14;
+      font-weight: 600;
+      padding: 10px 20px;
+      border-radius: 8px;
+      text-decoration: none;
+      font-size: 14px;
+    }
+    .cta-secondary {
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--border);
+      font-weight: 600;
+      padding: 10px 20px;
+      border-radius: 8px;
+      text-decoration: none;
+      font-size: 14px;
+    }
+    .cta-secondary:hover { border-color: var(--accent); }
+    .stats-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 14px;
+      margin-bottom: 48px;
+    }
+    .stat-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 18px;
+      text-align: center;
+    }
+    .stat-card strong { display: block; font-size: 26px; color: var(--accent); }
+    .stat-card span { font-size: 13px; color: var(--muted); }
+    .section-title {
+      font-size: 22px;
+      font-weight: 700;
+      margin: 44px 0 18px;
+      letter-spacing: -0.01em;
+    }
+    .cards-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 16px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 20px;
+    }
+    .card h3 { margin: 0 0 8px; font-size: 16px; }
+    .card p { margin: 0; font-size: 14px; color: var(--muted); }
+    .hidden { display: none !important; }
+
+    @media (max-width: 1100px) {
+      .layout { grid-template-columns: 240px minmax(0, 1fr); }
+      aside.right { display: none; }
+    }
+    @media (max-width: 780px) {
+      .layout { grid-template-columns: 1fr; }
+      aside.left { position: static; height: auto; border-right: none; border-bottom: 1px solid var(--border); }
+      main { padding: 24px; }
+      .search-box { display: none; }
+      .stats-grid { grid-template-columns: repeat(2, 1fr); }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="header-left">
+      <a class="brand" href="#home">Project Knowledge</a>
+      <a class="top-link" href="#guide/overview.md">Guide</a>
+      <a class="top-link" href="#reference/mcp-tools.md">Reference</a>
+      <a class="top-link" href="https://github.com/manojmallick/project-knowledge" target="_blank" rel="noreferrer">GitHub</a>
+    </div>
+    <div class="header-right">
+      <div class="search-box">
+        <input id="searchInput" type="search" placeholder="Search docs (/)..." autocomplete="off" />
+        <div id="searchResults" class="search-results"></div>
+      </div>
+      <button id="themeToggle" class="btn" type="button">Light</button>
+    </div>
+  </header>
+
+  <section id="landingView" class="landing hidden">
+    <div class="hero">
+      <div class="badge">Early Release v0.1.0 · MCP Server + Portable Records + Drift Guard</div>
+      <h1>Grounded Project Memory &amp; AST Code Slicing for AI Agents</h1>
+      <p>
+        Give coding agents structured project records, bounded AST symbol outlines, and exact code ranges over MCP,
+        with SHA-256 <code>code_refs</code> drift checks and strict catalog-scoped file reads.
+      </p>
+      <div class="cta-row">
+        <a class="cta-primary" href="#guide/overview.md">Read the Guide →</a>
+        <a class="cta-secondary" href="#guide/getting-started.md">Getting Started</a>
+        <a class="cta-secondary" href="#reference/mcp-tools.md">MCP Tools Reference</a>
+      </div>
+    </div>
+
+    <div class="stats-grid">
+      <div class="stat-card"><strong>3 Tools</strong><span>Context, AST outlines &amp; range slices</span></div>
+      <div class="stat-card"><strong>250 Lines</strong><span>Bounded read cap &amp; catalog-only access</span></div>
+      <div class="stat-card"><strong>SHA-256</strong><span><code>code_refs</code> drift detection in MCP &amp; CI</span></div>
+      <div class="stat-card"><strong>8+ Langs</strong><span>TypeScript Compiler API + Tree-sitter</span></div>
+    </div>
+
+    <div class="section-title">How It Works (3-Step MCP Workflow)</div>
+    <div class="cards-grid">
+      <div class="card">
+        <h3>1. <code>get_project_context</code></h3>
+        <p>Routes canonical records (<code>PROJECT.md</code>, <code>DECISIONS.md</code>), flags stale <code>code_refs</code>, and returns bounded symbol bodies plus cross-file callees.</p>
+      </div>
+      <div class="card">
+        <h3>2. <code>get_file_outline</code></h3>
+        <p>Extracts top-level and nested symbols (hooks, handlers, methods, JSX return blocks) with exact <code>:start-end</code> line ranges for catalogued files.</p>
+      </div>
+      <div class="card">
+        <h3>3. <code>read_code_range</code></h3>
+        <p>Reads only targeted 1-indexed line ranges (<code>&lt;= 250</code> lines, <code>&lt;= 256 KiB</code> file limit) with catalog allowlisting and symlink/traversal guards.</p>
+      </div>
+    </div>
+
+    <div class="section-title">Core Capabilities</div>
+    <div class="cards-grid">
+      <div class="card">
+        <h3>Portable <code>project-records/v1</code></h3>
+        <p>Zero-dependency schema and budget validator keeping scope, architecture, decisions, and worklogs consistent across sessions and models.</p>
+      </div>
+      <div class="card">
+        <h3>TypeScript + Tree-sitter ASTs</h3>
+        <p>TypeScript Compiler API for JS/TS/TSX plus <code>web-tree-sitter</code> WASMs for Python, Go, Rust, Java, C, C++, and Bash without a 64-file cap.</p>
+      </div>
+      <div class="card">
+        <h3><code>code_refs</code> Drift Detection</h3>
+        <p>Pins decisions to source SHA-256 hashes (<code>check_record_drift.py</code>) and flags stale or unpinned references in MCP responses and CI.</p>
+      </div>
+      <div class="card">
+        <h3>Untrusted Input Boundary</h3>
+        <p>Returns repository text as data, never executes model strings, requires explicit human approval for decisions, and defaults repeat calls to full text.</p>
+      </div>
+    </div>
+
+    <div class="section-title">Drop-in <code>.mcp.json</code> Setup</div>
+    <pre><code>{
+  "mcpServers": {
+    "project-context": {
+      "command": "node",
+      "args": ["/path/to/project-knowledge/packages/mcp-server/dist/index.js"]
+    }
+  }
+}</code></pre>
+  </section>
+
+  <div id="docsLayout" class="layout">
+    <aside class="left">
+      <div class="nav-group">Guide</div>
+      <a class="nav-link" href="#guide/overview.md">Overview</a>
+      <a class="nav-link" href="#guide/install.md">Install</a>
+      <a class="nav-link" href="#guide/getting-started.md">Getting Started</a>
+      <a class="nav-link" href="#guide/workflow.md">Drafting, Review &amp; Drift</a>
+      <div class="nav-group">Reference</div>
+      <a class="nav-link" href="#reference/mcp-tools.md">MCP Tools</a>
+      <a class="nav-link" href="#reference/cli-and-scripts.md">CLI &amp; Scripts</a>
+    </aside>
+
+    <main>
+      <article id="content">Loading...</article>
+      <div id="pager" class="pager"></div>
+    </main>
+
+    <aside class="right">
+      <div class="toc-title">On this page</div>
+      <div id="toc"></div>
+      <div class="page-actions">
+        <button id="copyPageBtn" class="btn" type="button">Copy Markdown</button>
+        <a id="rawLink" class="btn" href="guide/overview.md" target="_blank" style="text-align:center;text-decoration:none;">View Raw .md</a>
+      </div>
+    </aside>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+  <script>
+    const PAGES = [
+      { path: "guide/overview.md", title: "Overview", group: "Guide" },
+      { path: "guide/install.md", title: "Install", group: "Guide" },
+      { path: "guide/getting-started.md", title: "Getting Started", group: "Guide" },
+      { path: "guide/workflow.md", title: "Drafting, Review & Drift", group: "Guide" },
+      { path: "reference/mcp-tools.md", title: "MCP Tools", group: "Reference" },
+      { path: "reference/cli-and-scripts.md", title: "CLI & Scripts", group: "Reference" },
+    ];
+    let currentMd = "";
+
+    function escapeHtml(s) {
+      return s.replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+    }
+    function resolveDocPath(base, href) {
+      const url = new URL(href, "https://local/" + base);
+      return url.pathname.replace(/^\//, "");
+    }
+
+    async function loadPage() {
+      const rawHash = location.hash.slice(1) || "home";
+      const page = rawHash.split("#")[0];
+      const landingView = document.getElementById("landingView");
+      const docsLayout = document.getElementById("docsLayout");
+
+      if (page === "home" || page === "") {
+        landingView.classList.remove("hidden");
+        docsLayout.classList.add("hidden");
+        window.scrollTo(0, 0);
+        return;
+      }
+
+      landingView.classList.add("hidden");
+      docsLayout.classList.remove("hidden");
+      document.querySelectorAll("aside.left a.nav-link").forEach(a => {
+        a.classList.toggle("active", a.getAttribute("href") === "#" + page);
+      });
+      document.getElementById("rawLink").href = page;
+
+      const content = document.getElementById("content");
+      try {
+        const res = await fetch(page);
+        if (!res.ok) throw new Error("Not found");
+        currentMd = await res.text();
+        content.innerHTML = window.marked ? window.marked.parse(currentMd) : `<pre>${escapeHtml(currentMd)}</pre>`;
+        content.querySelectorAll("a").forEach(a => {
+          const href = a.getAttribute("href") || "";
+          if (href.endsWith(".md") && !href.startsWith("http")) {
+            a.addEventListener("click", e => {
+              e.preventDefault();
+              location.hash = "#" + resolveDocPath(page, href);
+            });
+          }
+        });
+        buildToc();
+        buildPager(page);
+      } catch {
+        content.innerHTML = `<p>Could not load <code>${escapeHtml(page)}</code>.</p>`;
+      }
+      window.scrollTo(0, 0);
+    }
+
+    function buildToc() {
+      const toc = document.getElementById("toc");
+      toc.innerHTML = "";
+      document.querySelectorAll("#content h2, #content h3").forEach((h, idx) => {
+        if (!h.id) h.id = "sec-" + idx;
+        const a = document.createElement("a");
+        a.href = "#" + (location.hash.slice(1).split("#")[0] || "guide/overview.md");
+        a.textContent = h.textContent;
+        if (h.tagName === "H3") a.className = "toc-h3";
+        a.addEventListener("click", e => {
+          e.preventDefault();
+          h.scrollIntoView({ behavior: "smooth" });
+        });
+        toc.appendChild(a);
+      });
+    }
+
+    function buildPager(page) {
+      const pager = document.getElementById("pager");
+      const idx = PAGES.findIndex(p => p.path === page);
+      const prev = idx > 0 ? PAGES[idx - 1] : null;
+      const next = idx >= 0 && idx < PAGES.length - 1 ? PAGES[idx + 1] : null;
+      pager.innerHTML =
+        (prev ? `<a href="#${prev.path}"><small>← Previous</small><strong>${prev.title}</strong></a>` : `<div></div>`) +
+        (next ? `<a class="next" href="#${next.path}"><small>Next →</small><strong>${next.title}</strong></a>` : `<div></div>`);
+    }
+
+    // Theme toggle
+    const themeBtn = document.getElementById("themeToggle");
+    themeBtn.addEventListener("click", () => {
+      const next = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
+      document.documentElement.setAttribute("data-theme", next);
+      themeBtn.textContent = next === "dark" ? "Light" : "Dark";
+    });
+
+    // Copy markdown
+    document.getElementById("copyPageBtn").addEventListener("click", async () => {
+      await navigator.clipboard.writeText(currentMd);
+      const btn = document.getElementById("copyPageBtn");
+      btn.textContent = "Copied!";
+      setTimeout(() => { btn.textContent = "Copy Markdown"; }, 1200);
+    });
+
+    // Quick search
+    const searchInput = document.getElementById("searchInput");
+    const searchResults = document.getElementById("searchResults");
+    searchInput.addEventListener("input", () => {
+      const q = searchInput.value.trim().toLowerCase();
+      if (!q) { searchResults.classList.remove("open"); return; }
+      const matches = PAGES.filter(p => p.title.toLowerCase().includes(q) || p.group.toLowerCase().includes(q));
+      searchResults.innerHTML = matches.length
+        ? matches.map(p => `<a href="#${p.path}"><small>${p.group}</small>${p.title}</a>`).join("")
+        : `<a href="#">No matches</a>`;
+      searchResults.classList.add("open");
+    });
+    searchResults.addEventListener("click", () => { searchResults.classList.remove("open"); searchInput.value = ""; });
+    window.addEventListener("keydown", e => {
+      if (e.key === "/" && document.activeElement !== searchInput) { e.preventDefault(); searchInput.focus(); }
+    });
+
+    window.addEventListener("hashchange", loadPage);
+    loadPage();
+  </script>
+</body>
+</html>

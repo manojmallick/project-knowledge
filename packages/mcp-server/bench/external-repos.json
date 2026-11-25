@@ -1,0 +1,232 @@
+{
+  "repos": [
+    {
+      "id": "ky",
+      "name": "sindresorhus/ky",
+      "size": "Small",
+      "url": "https://github.com/sindresorhus/ky.git",
+      "language": "TypeScript",
+      "sourceRoots": ["source"],
+      "extensions": [".ts"],
+      "excludePatterns": [".test."],
+      "cases": [
+        {
+          "id": "KY-CORE",
+          "tool": "get_project_context",
+          "args": { "query": "Where is Ky class or create implemented?" },
+          "expectAnySymbol": ["Ky", "create"]
+        },
+        {
+          "id": "KY-RETRY",
+          "tool": "get_project_context",
+          "args": { "query": "How does retry or calculateRetryDelay work?" },
+          "expectAnySymbol": ["retry", "calculateRetryDelay", "HTTPError"]
+        }
+      ]
+    },
+    {
+      "id": "hono",
+      "name": "honojs/hono",
+      "size": "Big",
+      "url": "https://github.com/honojs/hono.git",
+      "language": "TypeScript / TSX",
+      "sourceRoots": ["src"],
+      "extensions": [".ts", ".tsx"],
+      "excludePatterns": [".test.", "__tests__"],
+      "cases": [
+        {
+          "id": "HONO-ROUTER",
+          "tool": "get_project_context",
+          "args": { "query": "How does RegExpRouter or SmartRouter match routes?" },
+          "expectAnySymbol": ["RegExpRouter", "SmartRouter", "TrieRouter"]
+        },
+        {
+          "id": "HONO-CONTEXT",
+          "tool": "get_project_context",
+          "args": { "query": "Where is Context or HonoRequest implemented?" },
+          "expectAnySymbol": ["Context", "HonoRequest"]
+        },
+        {
+          "id": "HONO-JSX",
+          "tool": "get_project_context",
+          "args": { "query": "How does jsx or jsxRenderer work in src/jsx?" },
+          "expectAnyPathSubstring": ["src/jsx/"]
+        },
+        {
+          "id": "HONO-JWT",
+          "tool": "get_project_context",
+          "args": { "query": "Where is jwt middleware verify or sign?" },
+          "expectAnyPathSubstring": ["jwt"]
+        }
+      ]
+    },
+    {
+      "id": "flask",
+      "name": "pallets/flask",
+      "size": "Small",
+      "url": "https://github.com/pallets/flask.git",
+      "language": "Python",
+      "sourceRoots": ["src/flask"],
+      "extensions": [".py"],
+      "excludePatterns": [],
+      "cases": [
+        {
+          "id": "FLASK-APP",
+          "tool": "get_project_context",
+          "args": { "query": "Where is the Flask application class implemented?" },
+          "expectAnySymbol": ["Flask"]
+        },
+        {
+          "id": "FLASK-BLUEPRINT",
+          "tool": "get_project_context",
+          "args": { "query": "Where is Blueprint or BlueprintSetupState defined?" },
+          "expectAnySymbol": ["Blueprint", "BlueprintSetupState"]
+        },
+        {
+          "id": "FLASK-JSON",
+          "tool": "get_project_context",
+          "args": { "query": "Where is jsonify implemented?" },
+          "expectAnySymbol": ["jsonify"]
+        },
+        {
+          "id": "FLASK-CTX",
+          "tool": "get_project_context",
+          "args": { "query": "How do AppContext and RequestContext work?" },
+          "expectAnySymbol": ["AppContext", "RequestContext"]
+        }
+      ]
+    },
+    {
+      "id": "fastapi",
+      "name": "fastapi/fastapi",
+      "size": "Medium",
+      "url": "https://github.com/fastapi/fastapi.git",
+      "language": "Python",
+      "sourceRoots": ["fastapi"],
+      "extensions": [".py"],
+      "excludePatterns": [],
+      "cases": [
+        {
+          "id": "FASTAPI-APP",
+          "tool": "get_project_context",
+          "args": { "query": "Where is the FastAPI class defined?" },
+          "expectAnySymbol": ["FastAPI"]
+        },
+        {
+          "id": "FASTAPI-ROUTER",
+          "tool": "get_project_context",
+          "args": { "query": "Where is APIRouter or APIRoute implemented?" },
+          "expectAnySymbol": ["APIRouter", "APIRoute"]
+        },
+        {
+          "id": "FASTAPI-DEPENDS",
+          "tool": "get_project_context",
+          "args": { "query": "How does Depends or Dependant work?" },
+          "expectAnySymbol": ["Depends", "Dependant"]
+        }
+      ]
+    },
+    {
+      "id": "gin",
+      "name": "gin-gonic/gin",
+      "size": "Medium",
+      "url": "https://github.com/gin-gonic/gin.git",
+      "language": "Go",
+      "sourceRoots": ["."],
+      "extensions": [".go"],
+      "excludePatterns": ["_test.go"],
+      "cases": [
+        {
+          "id": "GIN-ENGINE",
+          "tool": "get_project_context",
+          "args": { "query": "Where is Engine or ServeHTTP or New in gin?" },
+          "expectAnySymbol": ["Engine", "ServeHTTP", "New", "Default"]
+        },
+        {
+          "id": "GIN-CONTEXT",
+          "tool": "get_project_context",
+          "args": { "query": "How does Context JSON or Bind work?" },
+          "expectAnySymbol": ["Context", "JSON", "Bind", "ShouldBind"]
+        },
+        {
+          "id": "GIN-ROUTER",
+          "tool": "get_project_context",
+          "args": { "query": "Where is RouterGroup Handle or addRoute?" },
+          "expectAnySymbol": ["RouterGroup", "Handle", "addRoute"]
+        },
+        {
+          "id": "GIN-RECOVERY",
+          "tool": "get_project_context",
+          "args": { "query": "Where is RecoveryWithWriter middleware?" },
+          "expectAnySymbol": ["RecoveryWithWriter", "Recovery"]
+        }
+      ]
+    },
+    {
+      "id": "ripgrep",
+      "name": "BurntSushi/ripgrep",
+      "size": "Medium",
+      "url": "https://github.com/BurntSushi/ripgrep.git",
+      "language": "Rust",
+      "sourceRoots": ["crates"],
+      "extensions": [".rs"],
+      "excludePatterns": [],
+      "cases": [
+        {
+          "id": "RG-SEARCHER",
+          "tool": "get_project_context",
+          "args": { "query": "Where is Searcher or SearcherBuilder implemented?" },
+          "expectAnySymbol": ["Searcher", "SearcherBuilder"]
+        },
+        {
+          "id": "RG-PRINTER",
+          "tool": "get_project_context",
+          "args": { "query": "Where is Standard or JSON printer implemented?" },
+          "expectAnySymbol": ["Standard", "JSON", "Summary"]
+        },
+        {
+          "id": "RG-REGEX",
+          "tool": "get_project_context",
+          "args": { "query": "Where is RegexMatcher or RegexMatcherBuilder?" },
+          "expectAnySymbol": ["RegexMatcher", "RegexMatcherBuilder"]
+        },
+        {
+          "id": "RG-WALK",
+          "tool": "get_project_context",
+          "args": { "query": "Where is WalkBuilder or WalkParallel?" },
+          "expectAnySymbol": ["WalkBuilder", "WalkParallel"]
+        }
+      ]
+    },
+    {
+      "id": "tanstack-query",
+      "name": "TanStack/query",
+      "size": "Big",
+      "url": "https://github.com/TanStack/query.git",
+      "language": "TypeScript / TSX",
+      "sourceRoots": ["packages"],
+      "extensions": [".ts", ".tsx"],
+      "excludePatterns": [".test.", "__tests__", "eslint-plugin"],
+      "cases": [
+        {
+          "id": "TQ-CLIENT",
+          "tool": "get_project_context",
+          "args": { "query": "Where is QueryClient implemented?" },
+          "expectAnySymbol": ["QueryClient"]
+        },
+        {
+          "id": "TQ-OBSERVER",
+          "tool": "get_project_context",
+          "args": { "query": "Where is QueryObserver or useQuery implemented?" },
+          "expectAnySymbol": ["QueryObserver", "useQuery"]
+        },
+        {
+          "id": "TQ-CACHE",
+          "tool": "get_project_context",
+          "args": { "query": "Where is QueryCache or MutationCache implemented?" },
+          "expectAnySymbol": ["QueryCache", "MutationCache"]
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Project Records"
+  short_description: "Maintain concise, evidence-backed project records"
+  default_prompt: "Use $maintain-project-records to update this project’s status, decisions and handoff from evidence."
