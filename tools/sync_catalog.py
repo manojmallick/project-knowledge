@@ -1,20 +1,27 @@
 #!/usr/bin/env python3
 """Synchronize knowledge-project.json codeFiles with files present in sourceRoots.
 
-Scans configured sourceRoots for supported code files (.ts, .tsx, .js, .jsx, .py),
-updates codeFiles in knowledge-project.json in sorted order, and preserves all other fields.
+Scans configured sourceRoots for supported code files (.ts, .tsx, .js, .jsx,
+.mjs, .cjs, .py, .go, .rs, .java, .c, .h, .cpp, .sh, .bash), updates
+codeFiles in knowledge-project.json in sorted order (skipping symlinks and
+files > 256 KiB), and preserves all other fields.
 """
 import argparse
 import json
 import sys
 from pathlib import Path
 
-SUPPORTED_EXTENSIONS = {".ts", ".tsx", ".js", ".jsx", ".py", ".go", ".rs", ".java", ".c", ".cpp", ".sh"}
+MAX_FILE_BYTES = 256 * 1024
+
+SUPPORTED_EXTENSIONS = {
+    ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs",
+    ".py", ".go", ".rs", ".java", ".c", ".h", ".cpp", ".sh", ".bash",
+}
 
 IGNORE_DIRS = {
     "__pycache__", ".venv", "venv", "node_modules", ".git",
     ".pytest_cache", ".tox", "dist", "build", ".mypy_cache",
-    ".next", ".nuxt", "coverage", ".coverage"
+    ".next", ".nuxt", "coverage", ".coverage",
 }
 
 
@@ -32,17 +39,39 @@ def sync_catalog(project_root: Path, max_files: int = None):
 
     source_roots = data.get("sourceRoots", [])
     found_files = []
+    skipped_symlinks = []
+    skipped_oversized = []
+
     for root_name in source_roots:
         root_dir = project_root / root_name
-        if root_dir.is_dir():
-            for p in root_dir.rglob("*"):
-                rel_parts = p.relative_to(project_root).parts
-                # Skip cache and ignored directories inside project_root only
-                if any(part in IGNORE_DIRS or (part.startswith(".") and part != ".") for part in rel_parts):
+        if not (root_dir.is_dir() or root_dir.is_symlink()):
+            continue
+        if root_dir.is_symlink():
+            skipped_symlinks.append(Path(root_name).as_posix())
+            continue
+        for p in root_dir.rglob("*"):
+            rel_path = p.relative_to(project_root)
+            rel_parts = rel_path.parts
+            if any(part in IGNORE_DIRS or (part.startswith(".") and part != ".") for part in rel_parts):
+                continue
+
+            has_symlink = False
+            curr = project_root
+            for part in rel_parts:
+                curr = curr / part
+                if curr.is_symlink():
+                    has_symlink = True
+                    break
+            rel = rel_path.as_posix()
+            if has_symlink:
+                if not p.is_dir() or p.is_symlink():
+                    skipped_symlinks.append(rel)
+                continue
+            if p.is_file() and p.suffix.lower() in SUPPORTED_EXTENSIONS:
+                if p.stat().st_size > MAX_FILE_BYTES:
+                    skipped_oversized.append(rel)
                     continue
-                if p.is_file() and p.suffix in SUPPORTED_EXTENSIONS:
-                    rel = p.relative_to(project_root).as_posix()
-                    found_files.append(rel)
+                found_files.append(rel)
 
     found_files.sort()
     previous_count = len(data.get("codeFiles", []))
@@ -61,6 +90,10 @@ def sync_catalog(project_root: Path, max_files: int = None):
     print(f"Synced {catalog_path.name}: {len(data['codeFiles'])} code file(s) cataloged (previously {previous_count}).")
     for f in data["codeFiles"]:
         print(f"  + {f}")
+    for s in sorted(skipped_symlinks):
+        print(f"  - skipped (symlink): {s}")
+    for s in sorted(skipped_oversized):
+        print(f"  - skipped (>256 KiB): {s}")
 
 
 if __name__ == "__main__":

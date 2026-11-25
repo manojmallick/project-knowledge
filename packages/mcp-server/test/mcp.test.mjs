@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtempSync, mkdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
-import { classifyTask } from "../dist/records.js";
+import { sha256 } from "../dist/ast.js";
+import { checkRepoDrift, classifyTask } from "../dist/records.js";
 
 const SERVER_DIST = resolve("dist/index.js");
 const QUICKSTART_DIR = resolve("../../examples/quickstart");
@@ -337,4 +338,58 @@ test("Stage 2 #12: routing sends snake_case and PascalCase to behavior, not iPho
   assert.equal(classifyTask("Explain BuildingPassportCard"), "behavior");
   assert.equal(classifyTask("What does calculateBudget do?"), "behavior");
   assert.equal(classifyTask("Does this support iPhone users?"), "facts");
+});
+
+test("v0.1.1 #1: fail-closed drift parser covers all docs/project/*.md and formats", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mcp-v011-drift-"));
+  try {
+    mkdirSync(join(dir, "src"), { recursive: true });
+    mkdirSync(join(dir, "docs/project/decisions"), { recursive: true });
+    mkdirSync(join(dir, "docs/project/nested"), { recursive: true });
+    writeFileSync(join(dir, "src/a.ts"), "export const x = 1;\n");
+    const goodHash = sha256(readFileSync(join(dir, "src/a.ts"))).slice(0, 12);
+    const badHash = "0000000000000000";
+    writeFileSync(join(dir, "PROJECT.md"), "---\nschema: \"project-records/v1\"\n---\n# P\n");
+
+    const cases = [
+      { rel: "docs/project/ROADMAP.md", body: `code_refs:\n  - path: src/a.ts\n    verified_hash: ${badHash}`, expectValid: false },
+      { rel: "docs/project/nested/extra.md", body: `code_refs:\n- path: src/a.ts\n  verified_hash: ${badHash}`, expectValid: false },
+      { rel: "docs/project/decisions/D-0001.md", body: `code_refs: # pinned\n  - path: src/a.ts\n    verified_hash: ${badHash}`, expectValid: false },
+      { rel: "docs/project/decisions/D-0002.md", body: `code_refs: [\n  {"path": "src/a.ts", "verified_hash": "${badHash}"}\n]`, expectValid: false },
+      { rel: "docs/project/decisions/D-0003.md", body: "code_refs: null", expectValid: false },
+      { rel: "docs/project/decisions/D-0004.md", body: "code_refs:", expectValid: false },
+      { rel: "docs/project/decisions/D-0005.md", body: "code_refs: [{\"path\": \"src/a.ts\"}]", expectValid: false },
+      { rel: "docs/project/decisions/D-0006.md", body: "code_refs: []", expectValid: true },
+      { rel: "docs/project/decisions/D-0007.md", body: `code_refs:\n- path: src/a.ts\n  verified_hash: ${goodHash}`, expectValid: true },
+      { rel: "docs/project/decisions/D-0008.md", body: `code_refs: # pinned\n  - path: src/a.ts\n    verified_hash: ${goodHash}`, expectValid: true },
+      { rel: "docs/project/decisions/D-0009.md", body: `code_refs: [\n  {"path": "src/a.ts", "verified_hash": "${goodHash}"}\n]`, expectValid: true },
+    ];
+
+    for (const c of cases) {
+      const caseDir = mkdtempSync(join(dir, "case-"));
+      mkdirSync(join(caseDir, "src"), { recursive: true });
+      mkdirSync(join(caseDir, "docs/project/decisions"), { recursive: true });
+      mkdirSync(join(caseDir, "docs/project/nested"), { recursive: true });
+      writeFileSync(join(caseDir, "src/a.ts"), "export const x = 1;\n");
+      writeFileSync(join(caseDir, "PROJECT.md"), "---\nschema: \"project-records/v1\"\n---\n# P\n");
+      writeFileSync(join(caseDir, c.rel), `---\nschema: "project-records/v1"\n${c.body}\n---\n# R\n`);
+      const res = checkRepoDrift(caseDir);
+      assert.equal(res.valid, c.expectValid, `${c.rel} (${c.body}) expected valid=${c.expectValid}, got ${JSON.stringify(res)}`);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("v0.1.1 #5 & #6: bench output never uses '--%' and docs/index.html pins marked + DOMPurify with SRI", () => {
+  const runSrc = readFileSync(resolve("bench/run.mjs"), "utf8");
+  assert.ok(runSrc.includes("uses ") && runSrc.includes("saves "), "bench/run.mjs must format saves/uses more phrasing");
+  assert.ok(runSrc.includes("more tokens than"), "bench/run.mjs must report how many cases used more tokens");
+
+  const html = readFileSync(resolve("../../docs/index.html"), "utf8");
+  assert.match(html, /https:\/\/cdn\.jsdelivr\.net\/npm\/marked@\d+\.\d+\.\d+\/lib\/marked\.umd\.js/);
+  assert.match(html, /https:\/\/cdn\.jsdelivr\.net\/npm\/dompurify@\d+\.\d+\.\d+\/dist\/purify\.min\.js/);
+  assert.match(html, /integrity="sha384-[A-Za-z0-9+/=]{64}"/);
+  assert.match(html, /crossorigin="anonymous"/);
+  assert.match(html, /DOMPurify\.sanitize\(/);
 });

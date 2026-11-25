@@ -19,7 +19,7 @@ Local TypeScript + Tree-sitter MCP server (`pk-mcp`), portable `project-records/
 - `packages/mcp-server` exposes `get_project_context`, `get_file_outline`, and `read_code_range` over stdio MCP and CLI (`pk-mcp`).
 - Python tooling (`tools/maintain-project-records/`, `tools/sync_catalog.py`, `tools/check_record_drift.py`, `tools/egm_review.py`) runs offline with standard library Python only.
 - Included fixtures: `examples/quickstart` (TypeScript + Python) and `packages/mcp-server/bench/fixtures/tsx-app`.
-- Acceptance and external real-agent benchmarks remain pending prior to publishing `v0.1.0`.
+- Early public release (`v0.1.0`); acceptance and external real-agent benchmarks remain pending.
 
 ## Navigation
 

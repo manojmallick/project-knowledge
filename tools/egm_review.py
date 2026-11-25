@@ -114,7 +114,17 @@ def run_prefetch(project_root: Path, query: str) -> dict:
     res = subprocess.run(cmd, cwd=str(project_root), capture_output=True, text=True, check=True)
     try:
         context = json.loads(res.stdout)
-        return {"context": context, "inventory": {"codeFiles": []}}
+        code_files = []
+        cat_path = project_root / "knowledge-project.json"
+        if cat_path.is_file():
+            try:
+                cat_data = json.loads(cat_path.read_text(encoding="utf-8"))
+                raw = cat_data.get("codeFiles", [])
+                if isinstance(raw, list):
+                    code_files = [str(f) for f in raw if isinstance(f, str)]
+            except (json.JSONDecodeError, OSError):
+                pass
+        return {"context": context, "inventory": {"codeFiles": code_files}}
     except json.JSONDecodeError as e:
         raise ValueError(f"Failed to parse pk-mcp context JSON output: {e}\nRaw output:\n{res.stdout}")
 
@@ -201,17 +211,28 @@ def extract_verdict(findings_text: str) -> str:
     return "UNKNOWN"
 
 
-def resolve_findings_into_spec(spec_path: Path, findings_path: Path, review_round: int):
+def resolve_findings_into_spec(
+    spec_path: Path,
+    findings_path: Path,
+    review_round: int,
+    project_root: Path = None,
+):
     findings_text = findings_path.read_text(encoding="utf-8")
     verdict = extract_verdict(findings_text)
     now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    base = (project_root if project_root is not None else spec_path.parent).resolve()
+    try:
+        source_audit = findings_path.resolve().relative_to(base).as_posix()
+    except ValueError:
+        source_audit = findings_path.name
 
     resolution_block = f"""
 ## EGM Audit Resolution (Round {review_round})
 - **Verdict:** {verdict}
 - **Timestamp:** {now_str}
 - **Auditor:** Independent Goldfish Auditor (EGM Protocol)
-- **Source Audit:** `{findings_path.as_posix()}`
+- **Source Audit:** `{source_audit}`
 
 ### Summary of Audit
 {findings_text.strip()}
@@ -250,7 +271,7 @@ def main():
         if not findings.is_file():
             print(f"Error: Findings file {findings} not found", file=sys.stderr)
             sys.exit(1)
-        resolve_findings_into_spec(spec, findings, args.round)
+        resolve_findings_into_spec(spec, findings, args.round, root)
         return
 
     packet = build_review_packet(spec, root, args.query, args.round, args.prior_findings)

@@ -1,16 +1,19 @@
+import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
 
 from check_record_drift import check_drift, refresh_file  # noqa: E402
-from sync_catalog import sync_catalog  # noqa: E402
-from egm_review import extract_verdict, resolve_findings_into_spec  # noqa: E402
+from sync_catalog import SUPPORTED_EXTENSIONS, sync_catalog  # noqa: E402
+from egm_review import build_review_packet, extract_verdict, resolve_findings_into_spec, run_prefetch  # noqa: E402
 
 
 class TestPythonToolsStage2(unittest.TestCase):
@@ -61,8 +64,123 @@ class TestPythonToolsStage2(unittest.TestCase):
             findings = root / "findings.md"
             spec.write_text('---\nid: "D-0001"\nstatus: "proposed"\n---\n# Draft\n', encoding="utf-8")
             findings.write_text("## Goldfish Audit Findings\n- **Verdict:** APPROVED\n", encoding="utf-8")
-            resolve_findings_into_spec(spec, findings, 1)
-            self.assertIn('status: "proposed"', spec.read_text(encoding="utf-8"))
+            resolve_findings_into_spec(spec, findings, 1, root)
+            spec_text = spec.read_text(encoding="utf-8")
+            self.assertIn('status: "proposed"', spec_text)
+            self.assertIn("- **Source Audit:** `findings.md`", spec_text)
+
+    def test_v011_drift_fail_closed_formats_roadmap_refresh_and_node_parity(self):
+        cli_js = ROOT / "packages/mcp-server/dist/cli.js"
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            src_hash_file = base / "ref.py"
+            src_hash_file.write_text("x=1\n", encoding="utf-8")
+            import hashlib
+            good_hash = hashlib.sha256(b"x=1\n").hexdigest()[:12]
+            bad_hash = "0000000000000000"
+
+            scenarios = [
+                ("docs/project/ROADMAP.md", f"code_refs:\n  - path: src/a.py\n    verified_hash: {bad_hash}", False),
+                ("docs/project/nested/note.md", f"code_refs:\n- path: src/a.py\n  verified_hash: {bad_hash}", False),
+                ("docs/project/decisions/D-0001.md", f"code_refs: # pinned\n  - path: src/a.py\n    verified_hash: {bad_hash}", False),
+                ("docs/project/decisions/D-0002.md", f'code_refs: [\n  {{"path": "src/a.py", "verified_hash": "{bad_hash}"}}\n]', False),
+                ("docs/project/decisions/D-0003.md", "code_refs: null", False),
+                ("docs/project/decisions/D-0004.md", "code_refs:", False),
+                ("docs/project/decisions/D-0005.md", 'code_refs: [{"path": "src/a.py"}]', False),
+                ("docs/project/decisions/D-0006.md", "code_refs: []", True),
+                ("docs/project/decisions/D-0007.md", f"code_refs:\n- path: src/a.py\n  verified_hash: {good_hash}", True),
+                ("docs/project/decisions/D-0008.md", f"code_refs: # pinned\n  - path: src/a.py\n    verified_hash: {good_hash}", True),
+                ("docs/project/decisions/D-0009.md", f'code_refs: [\n  {{"path": "src/a.py", "verified_hash": "{good_hash}"}}\n]', True),
+            ]
+            for idx, (rel_md, fm_body, expect_valid) in enumerate(scenarios):
+                case_root = base / f"case_{idx}"
+                (case_root / "src").mkdir(parents=True)
+                (case_root / "docs/project/decisions").mkdir(parents=True)
+                (case_root / "docs/project/nested").mkdir(parents=True)
+                (case_root / "src/a.py").write_text("x=1\n", encoding="utf-8")
+                (case_root / "PROJECT.md").write_text('---\nschema: "project-records/v1"\n---\n# P\n', encoding="utf-8")
+                (case_root / rel_md).write_text(f'---\nschema: "project-records/v1"\n{fm_body}\n---\n# R\n', encoding="utf-8")
+
+                py_report = check_drift(case_root)
+                self.assertEqual(py_report["valid"], expect_valid, f"Python failed for {rel_md} ({fm_body}): {py_report}")
+                if cli_js.is_file():
+                    node_proc = subprocess.run(
+                        ["node", str(cli_js), "drift", "--root", str(case_root)],
+                        capture_output=True, text=True, check=False,
+                    )
+                    node_report = json.loads(node_proc.stdout)
+                    self.assertEqual(node_report["valid"], py_report["valid"], f"Parity mismatch on {rel_md} ({fm_body})")
+
+            # --refresh handles unindented, commented, multiline; refuses malformed without mutating file
+            ref_root = base / "refresh_cases"
+            (ref_root / "src").mkdir(parents=True)
+            (ref_root / "docs/project/decisions").mkdir(parents=True)
+            (ref_root / "src/a.py").write_text("x=1\n", encoding="utf-8")
+            (ref_root / "PROJECT.md").write_text('---\nschema: "project-records/v1"\n---\n# P\n', encoding="utf-8")
+            for name, fm in [
+                ("unindented.md", f"code_refs:\n- path: src/a.py\n  verified_hash: {bad_hash}"),
+                ("comment.md", f"code_refs: # pinned\n  - path: src/a.py\n    verified_hash: {bad_hash}"),
+                ("multiline.md", f'code_refs: [\n  {{"path": "src/a.py", "verified_hash": "{bad_hash}"}}\n]'),
+            ]:
+                p = ref_root / "docs/project/decisions" / name
+                p.write_text(f'---\nschema: "project-records/v1"\n{fm}\n---\n# R\n', encoding="utf-8")
+                res = refresh_file(ref_root, f"docs/project/decisions/{name}")
+                self.assertTrue(res["refreshed"])
+            self.assertTrue(check_drift(ref_root)["valid"])
+
+            bad_p = ref_root / "docs/project/decisions/broken.md"
+            orig_bad = "---\ncode_refs: null\n---\n# B\n"
+            bad_p.write_text(orig_bad, encoding="utf-8")
+            with self.assertRaises(ValueError):
+                refresh_file(ref_root, "docs/project/decisions/broken.md")
+            self.assertEqual(bad_p.read_text(encoding="utf-8"), orig_bad)
+
+    def test_v011_egm_review_relative_and_outside_paths_and_catalog_inventory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "proj"
+            outside = Path(tmp) / "outside_findings.md"
+            (root / "docs/project").mkdir(parents=True)
+            spec = root / "spec.md"
+            inside_findings = root / "docs/project/audit.md"
+            spec.write_text("# Spec\n", encoding="utf-8")
+            inside_findings.write_text("- **Verdict:** REVISE_REQUIRED\n", encoding="utf-8")
+            outside.write_text("- **Verdict:** REJECTED\n", encoding="utf-8")
+
+            resolve_findings_into_spec(spec, inside_findings, 1, root)
+            self.assertIn("- **Source Audit:** `docs/project/audit.md`", spec.read_text(encoding="utf-8"))
+            resolve_findings_into_spec(spec, outside, 2, root)
+            text = spec.read_text(encoding="utf-8")
+            self.assertIn("- **Source Audit:** `outside_findings.md`", text)
+            self.assertNotIn(str(tmp), text)
+
+        payload = run_prefetch(ROOT / "examples/quickstart", "calculateBudget function")
+        self.assertIn("src/service.ts", payload["inventory"]["codeFiles"])
+
+    def test_v011_sync_catalog_extensions_and_skip_symlinks_and_oversized(self):
+        for ext in [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py", ".go", ".rs", ".java", ".c", ".h", ".cpp", ".sh", ".bash"]:
+            self.assertIn(ext, SUPPORTED_EXTENSIONS)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "src").mkdir()
+            for ext in ["ts", "py", "mjs", "cjs", "h", "bash"]:
+                (root / f"src/f.{ext}").write_text("x\n", encoding="utf-8")
+            (root / "outside.ts").write_text("secret\n", encoding="utf-8")
+            os.symlink(root / "outside.ts", root / "src/linked.ts")
+            (root / "src/huge.ts").write_text("a" * (260 * 1024), encoding="utf-8")
+            (root / "knowledge-project.json").write_text(json.dumps({"sourceRoots": ["src"]}), encoding="utf-8")
+
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                sync_catalog(root)
+            out = buf.getvalue()
+            updated = json.loads((root / "knowledge-project.json").read_text(encoding="utf-8"))
+            self.assertEqual(
+                updated["codeFiles"],
+                ["src/f.bash", "src/f.cjs", "src/f.h", "src/f.mjs", "src/f.py", "src/f.ts"],
+            )
+            self.assertIn("src/linked.ts", out)
+            self.assertIn("src/huge.ts", out)
 
 
 if __name__ == "__main__":
