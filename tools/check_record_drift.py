@@ -11,12 +11,18 @@ Usage:
 import argparse
 import hashlib
 import json
+import os
 import re
 import sys
 from pathlib import Path
 
 
 MAX_FILE_BYTES = 256 * 1024
+HEX_HASH_RE = re.compile(r"^[0-9a-fA-F]{8,}$")
+TOP_KEY_RE = re.compile(r"^([A-Za-z0-9_.-]+)\s*:(.*)$")
+BLOCK_ITEM_RE = re.compile(r"^[ \t]*-(?:\s+(.*)|\s*)$")
+BLOCK_ATTR_RE = re.compile(r"^[ \t]+([A-Za-z0-9_.-]+)\s*:\s*(.*)$")
+INLINE_KV_RE = re.compile(r"^([A-Za-z0-9_.-]+)\s*:\s*(.*)$")
 
 
 def sha256_prefix(path: Path, length: int = 12) -> str:
@@ -59,43 +65,163 @@ def _unquote(raw: str) -> str:
     return t
 
 
-def parse_code_refs(text: str):
+def _strip_yaml_comment(raw: str) -> str:
+    in_single = False
+    in_double = False
+    escaped = False
+    for idx, ch in enumerate(raw):
+        if escaped:
+            escaped = False
+            continue
+        if in_double:
+            if ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_double = False
+            continue
+        if in_single:
+            if ch == "'":
+                in_single = False
+            continue
+        if ch == '"':
+            in_double = True
+        elif ch == "'":
+            in_single = True
+        elif ch == "#" and (idx == 0 or raw[idx - 1].isspace()):
+            return raw[:idx]
+    return raw
+
+
+def _parse_code_refs_with_span(text: str):
+    """Return (kind, items, span) where kind in {'none', 'empty', 'list', 'malformed'}."""
     norm = text.replace("\r\n", "\n")
     m = re.match(r"^---\n([\s\S]+?)\n---(?:\n|$)", norm)
     if not m:
-        return None
-    fm = m.group(1)
-    inline = re.search(r"^code_refs:\s*(\[[^\n]*\])\s*$", fm, flags=re.MULTILINE)
-    if inline:
-        try:
-            data = json.loads(inline.group(1))
-            if isinstance(data, list):
-                return data
-        except json.JSONDecodeError:
-            return "MALFORMED"
+        return ("none", None, None)
 
-    block = re.search(r"^code_refs:\s*\n((?:[ \t]+.*\n?)*)", fm, flags=re.MULTILINE)
-    if block:
-        items = []
-        current = None
-        for line in block.group(1).splitlines():
-            item_m = re.match(r"^[ \t]*-\s*(.*)$", line)
-            if item_m:
-                if current is not None:
-                    items.append(current)
-                    current = None
-                body = item_m.group(1).strip()
-                kv = re.match(r"^([a-z_]+):\s*(.*)$", body)
-                if kv:
-                    current = {kv.group(1): _unquote(kv.group(2))}
-                continue
-            attr_m = re.match(r"^[ \t]+([a-z_]+):\s*(.*)$", line)
-            if attr_m and current is not None:
-                current[attr_m.group(1)] = _unquote(attr_m.group(2))
-        if current is not None:
-            items.append(current)
-        return items
-    return None
+    fm_lines = m.group(1).split("\n")
+    hits = [idx for idx, line in enumerate(fm_lines) if re.match(r"^code_refs\s*:", line)]
+    if not hits:
+        return ("none", None, None)
+    if len(hits) > 1:
+        return ("malformed", None, None)
+
+    start_idx = hits[0]
+    after_colon = fm_lines[start_idx].split(":", 1)[1]
+    after_clean = _strip_yaml_comment(after_colon).strip()
+
+    # Case 1: Inline or multiline JSON array `code_refs: [...]`
+    if after_clean.startswith("["):
+        open_col = after_colon.find("[")
+        buf = []
+        depth = 0
+        in_str = False
+        escaped = False
+        end_idx = None
+        close_col = -1
+        for line_idx in range(start_idx, len(fm_lines)):
+            seg = fm_lines[line_idx][fm_lines[start_idx].find(":") + 1 + open_col :] if line_idx == start_idx else fm_lines[line_idx]
+            for col_idx, ch in enumerate(seg):
+                buf.append(ch)
+                if escaped:
+                    escaped = False
+                    continue
+                if in_str:
+                    if ch == "\\":
+                        escaped = True
+                    elif ch == '"':
+                        in_str = False
+                    continue
+                if ch == '"':
+                    in_str = True
+                elif ch == "[":
+                    depth += 1
+                elif ch == "]":
+                    depth -= 1
+                    if depth == 0:
+                        end_idx = line_idx
+                        close_col = col_idx
+                        trailing = _strip_yaml_comment(seg[close_col + 1 :]).strip()
+                        if trailing:
+                            return ("malformed", None, None)
+                        break
+            if end_idx is not None:
+                break
+            buf.append("\n")
+
+        if end_idx is None:
+            return ("malformed", None, None)
+        try:
+            data = json.loads("".join(buf))
+        except json.JSONDecodeError:
+            return ("malformed", None, None)
+        if not isinstance(data, list):
+            return ("malformed", None, None)
+        if len(data) == 0:
+            return ("empty", [], (start_idx, end_idx))
+        return ("list", data, (start_idx, end_idx))
+
+    # Case 2: Scalar or unexpected value after `code_refs:` (only explicit `[]` counts as empty)
+    if after_clean:
+        return ("malformed", None, None)
+
+    # Case 3: YAML block list (indented or unindented `- ...`)
+    items = []
+    current = None
+    last_idx = start_idx
+    for line_idx in range(start_idx + 1, len(fm_lines)):
+        line = fm_lines[line_idx]
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if not line[0].isspace() and not stripped.startswith("-") and TOP_KEY_RE.match(line):
+            break
+        last_idx = line_idx
+        item_m = BLOCK_ITEM_RE.match(line)
+        if item_m:
+            if current is not None:
+                items.append(current)
+                current = None
+            body = _strip_yaml_comment(item_m.group(1) or "").strip()
+            if not body:
+                current = {}
+            elif body.startswith("{"):
+                try:
+                    obj = json.loads(body)
+                except json.JSONDecodeError:
+                    return ("malformed", None, None)
+                if not isinstance(obj, dict):
+                    return ("malformed", None, None)
+                items.append(obj)
+            else:
+                kv = INLINE_KV_RE.match(body)
+                if not kv:
+                    return ("malformed", None, None)
+                current = {kv.group(1): _unquote(kv.group(2))}
+            continue
+
+        attr_m = BLOCK_ATTR_RE.match(line)
+        if attr_m and current is not None:
+            val_clean = _strip_yaml_comment(attr_m.group(2)).strip()
+            current[attr_m.group(1)] = _unquote(val_clean)
+            continue
+
+        return ("malformed", None, None)
+
+    if current is not None:
+        items.append(current)
+    if not items:
+        return ("malformed", None, None)
+    return ("list", items, (start_idx, last_idx))
+
+
+def parse_code_refs(text: str):
+    kind, items, _span = _parse_code_refs_with_span(text)
+    if kind == "none":
+        return None
+    if kind == "malformed":
+        return "MALFORMED"
+    return items
 
 
 def refresh_file(root: Path, rel_md: str) -> dict:
@@ -103,55 +229,81 @@ def refresh_file(root: Path, rel_md: str) -> dict:
     text = md_path.read_text(encoding="utf-8")
     had_crlf = "\r\n" in text
     norm = text.replace("\r\n", "\n")
-    refs = parse_code_refs(norm)
-    if not isinstance(refs, list):
-        return {"refreshed": False, "reason": "No code_refs field found"}
+    kind, refs, span = _parse_code_refs_with_span(norm)
+    if kind == "none":
+        raise ValueError(f"No code_refs field found in {rel_md}")
+    if kind == "malformed" or refs is None or span is None:
+        raise ValueError(f"Malformed code_refs frontmatter in {rel_md}; refusing without modification")
+    if kind == "empty":
+        return {"refreshed": False, "path": rel_md, "reason": "code_refs is explicitly empty ([])"}
+
     updated = []
     for item in refs:
-        if not isinstance(item, dict) or not isinstance(item.get("path"), str):
-            continue
+        if not isinstance(item, dict) or not isinstance(item.get("path"), str) or not item["path"].strip():
+            raise ValueError(f"Invalid code_ref entry in {rel_md}; refusing without modification")
         target = safe_local_file(root, item["path"])
         updated.append({"path": item["path"], "verified_hash": sha256_prefix(target)})
-    new_line = f"code_refs: {json.dumps(updated)}"
-    if re.search(r"^code_refs:\s*\[[^\n]*\]", norm, flags=re.MULTILINE):
-        new_text = re.sub(r"^code_refs:\s*\[[^\n]*\]", new_line, norm, count=1, flags=re.MULTILINE)
-    else:
-        new_text = re.sub(r"^code_refs:\s*\n(?:[ \t]+.*\n?)*", new_line + "\n", norm, count=1, flags=re.MULTILINE)
+
+    fm_match = re.match(r"^---\n([\s\S]+?)\n(---(?:\n|$)[\s\S]*)$", norm)
+    if not fm_match:
+        raise ValueError(f"Invalid frontmatter in {rel_md}")
+    fm_lines = fm_match.group(1).split("\n")
+    start_idx, end_idx = span
+    new_fm_lines = fm_lines[:start_idx] + [f"code_refs: {json.dumps(updated)}"] + fm_lines[end_idx + 1 :]
+    new_text = "---\n" + "\n".join(new_fm_lines) + "\n" + fm_match.group(2)
     if had_crlf:
         new_text = new_text.replace("\n", "\r\n")
     md_path.write_text(new_text, encoding="utf-8")
     return {"refreshed": True, "path": rel_md, "code_refs": updated}
 
 
-def check_drift(root: Path) -> dict:
-    candidates = [root / "PROJECT.md", root / "docs" / "project" / "ARCHITECTURE.md"]
-    dec_dir = root / "docs" / "project" / "decisions"
-    if dec_dir.is_dir():
-        candidates.extend(sorted(dec_dir.glob("*.md")))
+def _iter_candidate_records(root: Path) -> list[str]:
+    candidates = []
+    entry = root / "PROJECT.md"
+    if entry.exists() or entry.is_symlink():
+        candidates.append("PROJECT.md")
 
+    proj_dir = root / "docs" / "project"
+    if proj_dir.is_dir() or proj_dir.is_symlink():
+        found = []
+        for dirpath, dirnames, filenames in os.walk(proj_dir, followlinks=False):
+            dirnames[:] = sorted(d for d in dirnames if d not in {".git", "node_modules"})
+            for name in sorted(filenames):
+                if name.endswith(".md"):
+                    full = Path(dirpath) / name
+                    found.append(full.relative_to(root).as_posix())
+        candidates.extend(sorted(found))
+    return candidates
+
+
+def check_drift(root: Path) -> dict:
     checked = 0
     stale = []
     missing = []
     invalid_paths = []
 
-    for md in candidates:
-        if not md.is_file():
+    for rel_md in _iter_candidate_records(root):
+        try:
+            md = safe_local_file(root, rel_md)
+            text = md.read_text(encoding="utf-8")
+        except (ValueError, OSError, UnicodeDecodeError) as exc:
+            invalid_paths.append({"record": rel_md, "path": rel_md, "reason": str(exc)})
             continue
-        refs = parse_code_refs(md.read_text(encoding="utf-8"))
-        if refs == "MALFORMED":
-            rel_md = md.relative_to(root).as_posix()
+
+        kind, refs, _span = _parse_code_refs_with_span(text)
+        if kind in {"none", "empty"}:
+            continue
+        if kind == "malformed" or not isinstance(refs, list):
             invalid_paths.append({"record": rel_md, "path": "", "reason": "malformed code_refs frontmatter"})
             continue
-        if not refs:
-            continue
-        rel_md = md.relative_to(root).as_posix()
+
         for item in refs:
-            if not isinstance(item, dict) or not isinstance(item.get("path"), str):
+            if not isinstance(item, dict) or not isinstance(item.get("path"), str) or not item["path"].strip():
                 invalid_paths.append({"record": rel_md, "path": str(item), "reason": "invalid code_ref entry"})
                 continue
             checked += 1
             rel_code = item["path"]
-            expected = str(item.get("verified_hash", ""))
+            expected = item.get("verified_hash")
             try:
                 code_path = safe_local_file(root, rel_code)
             except FileNotFoundError:
@@ -160,12 +312,21 @@ def check_drift(root: Path) -> dict:
             except ValueError as exc:
                 invalid_paths.append({"record": rel_md, "path": rel_code, "reason": str(exc)})
                 continue
-            actual = sha256_prefix(code_path, max(len(expected), 12))
-            if not re.fullmatch(r"[0-9a-fA-F]{8,}", expected) or not actual.lower().startswith(expected.lower()):
+            if not isinstance(expected, str) or not HEX_HASH_RE.fullmatch(expected):
+                actual = sha256_prefix(code_path, 12)
                 stale.append({
                     "record": rel_md,
                     "path": rel_code,
-                    "verified_hash": expected or None,
+                    "verified_hash": expected if isinstance(expected, str) and expected else None,
+                    "actual_hash": actual,
+                })
+                continue
+            actual = sha256_prefix(code_path, max(len(expected), 12))
+            if not actual.lower().startswith(expected.lower()):
+                stale.append({
+                    "record": rel_md,
+                    "path": rel_code,
+                    "verified_hash": expected,
                     "actual_hash": actual[:12],
                 })
 
@@ -182,13 +343,17 @@ def check_drift(root: Path) -> dict:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Check or refresh code_refs hashes in project records.")
     parser.add_argument("--root", default=".", help="Project root directory")
-    parser.add_argument("--strict", action="store_true", help="Exit nonzero if any stale or missing code_refs exist")
+    parser.add_argument("--strict", action="store_true", help="Exit nonzero if any stale, missing, or invalid code_refs exist")
     parser.add_argument("--refresh", default=None, help="Relative path to record markdown file to refresh")
     args = parser.parse_args()
 
     root = Path(args.root).resolve()
     if args.refresh:
-        print(json.dumps(refresh_file(root, args.refresh), indent=2))
+        try:
+            print(json.dumps(refresh_file(root, args.refresh), indent=2))
+        except (ValueError, FileNotFoundError) as exc:
+            print(json.dumps({"refreshed": False, "error": str(exc)}, indent=2), file=sys.stderr)
+            sys.exit(1)
         return
 
     report = check_drift(root)

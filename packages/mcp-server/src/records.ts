@@ -105,32 +105,165 @@ function unquoteScalar(raw: string): string {
   return t;
 }
 
+function stripYamlComment(raw: string): string {
+  let inSingle = false;
+  let inDouble = false;
+  let escaped = false;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (inDouble) {
+      if (ch === "\\") escaped = true;
+      else if (ch === '"') inDouble = false;
+      continue;
+    }
+    if (inSingle) {
+      if (ch === "'") inSingle = false;
+      continue;
+    }
+    if (ch === '"') inDouble = true;
+    else if (ch === "'") inSingle = true;
+    else if (ch === "#" && (i === 0 || /\s/.test(raw[i - 1]))) return raw.slice(0, i);
+  }
+  return raw;
+}
+
+function parseCodeRefsFromLines(fmLines: string[]): { kind: "none" | "empty" | "list" | "malformed"; items?: unknown[] } {
+  const hits: number[] = [];
+  for (let i = 0; i < fmLines.length; i++) {
+    if (/^code_refs\s*:/.test(fmLines[i])) hits.push(i);
+  }
+  if (hits.length === 0) return { kind: "none" };
+  if (hits.length > 1) return { kind: "malformed" };
+
+  const startIdx = hits[0];
+  const colonIdx = fmLines[startIdx].indexOf(":");
+  const afterColon = fmLines[startIdx].slice(colonIdx + 1);
+  const afterClean = stripYamlComment(afterColon).trim();
+
+  if (afterClean.startsWith("[")) {
+    const openCol = afterColon.indexOf("[");
+    let buf = "";
+    let depth = 0;
+    let inStr = false;
+    let escaped = false;
+    let closed = false;
+    for (let li = startIdx; li < fmLines.length; li++) {
+      const seg = li === startIdx ? afterColon.slice(openCol) : fmLines[li];
+      for (let ci = 0; ci < seg.length; ci++) {
+        const ch = seg[ci];
+        buf += ch;
+        if (escaped) { escaped = false; continue; }
+        if (inStr) {
+          if (ch === "\\") escaped = true;
+          else if (ch === '"') inStr = false;
+          continue;
+        }
+        if (ch === '"') inStr = true;
+        else if (ch === "[") depth++;
+        else if (ch === "]") {
+          depth--;
+          if (depth === 0) {
+            if (stripYamlComment(seg.slice(ci + 1)).trim()) return { kind: "malformed" };
+            closed = true;
+            break;
+          }
+        }
+      }
+      if (closed) break;
+      buf += "\n";
+    }
+    if (!closed) return { kind: "malformed" };
+    try {
+      const parsed = JSON.parse(buf);
+      if (!Array.isArray(parsed)) return { kind: "malformed" };
+      if (parsed.length === 0) return { kind: "empty", items: [] };
+      return { kind: "list", items: parsed };
+    } catch {
+      return { kind: "malformed" };
+    }
+  }
+
+  if (afterClean.length > 0) return { kind: "malformed" };
+
+  const items: unknown[] = [];
+  let current: Record<string, unknown> | null = null;
+  for (let li = startIdx + 1; li < fmLines.length; li++) {
+    const line = fmLines[li];
+    const stripped = line.trim();
+    if (!stripped || stripped.startsWith("#")) continue;
+    if (!/^[ \t]/.test(line) && !stripped.startsWith("-") && /^[A-Za-z0-9_.-]+\s*:/.test(line)) {
+      break;
+    }
+    const itemMatch = /^[ \t]*-(?:\s+(.*)|\s*)$/.exec(line);
+    if (itemMatch) {
+      if (current !== null) {
+        items.push(current);
+        current = null;
+      }
+      const body = stripYamlComment(itemMatch[1] ?? "").trim();
+      if (!body) {
+        current = {};
+      } else if (body.startsWith("{")) {
+        try {
+          const obj = JSON.parse(body);
+          if (!obj || typeof obj !== "object" || Array.isArray(obj)) return { kind: "malformed" };
+          items.push(obj);
+        } catch {
+          return { kind: "malformed" };
+        }
+      } else {
+        const kv = /^([A-Za-z0-9_.-]+)\s*:\s*(.*)$/.exec(body);
+        if (!kv) return { kind: "malformed" };
+        current = { [kv[1]]: unquoteScalar(kv[2]) };
+      }
+      continue;
+    }
+    const attrMatch = /^[ \t]+([A-Za-z0-9_.-]+)\s*:\s*(.*)$/.exec(line);
+    if (attrMatch && current !== null) {
+      current[attrMatch[1]] = unquoteScalar(stripYamlComment(attrMatch[2]));
+      continue;
+    }
+    return { kind: "malformed" };
+  }
+  if (current !== null) items.push(current);
+  if (items.length === 0) return { kind: "malformed" };
+  return { kind: "list", items };
+}
+
 function parseFrontmatter(text: string): Record<string, unknown> {
   const norm = text.replace(/\r\n/g, "\n");
   const match = /^---\n([\s\S]+?)\n---(?:\n|$)/.exec(norm);
   if (!match) return {};
   const result: Record<string, unknown> = {};
   const lines = match[1].split("\n");
+  const codeRefs = parseCodeRefsFromLines(lines);
+  if (codeRefs.kind === "malformed") {
+    result.__malformedCodeRefs = true;
+  } else if (codeRefs.kind === "list" || codeRefs.kind === "empty") {
+    result.code_refs = codeRefs.items ?? [];
+  }
+
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     const m = /^([a-z_]+):(?:\s*(.*))?$/.exec(line);
     if (!m) continue;
     const key = m[1];
-    const val = (m[2] ?? "").trim();
+    if (key === "code_refs") continue;
+    const val = stripYamlComment(m[2] ?? "").trim();
     if (val) {
       try {
         result[key] = JSON.parse(val);
       } catch {
-        if (key === "code_refs" && val.startsWith("[")) {
-          result.__malformedCodeRefs = true;
-        } else {
-          result[key] = unquoteScalar(val);
-        }
+        result[key] = unquoteScalar(val);
       }
       continue;
     }
 
-    // Parse simple YAML block list under `key:`
+    // Parse simple YAML block list under non-code_refs keys (e.g. `evidence:`)
     const items: unknown[] = [];
     let currentObj: Record<string, unknown> | null = null;
     while (i + 1 < lines.length && /^[ \t]+/.test(lines[i + 1])) {
@@ -142,7 +275,7 @@ function parseFrontmatter(text: string): Record<string, unknown> {
           items.push(currentObj);
           currentObj = null;
         }
-        const body = itemMatch[1].trim();
+        const body = stripYamlComment(itemMatch[1]).trim();
         const kv = /^([a-z_]+):\s*(.*)$/.exec(body);
         if (kv) {
           currentObj = { [kv[1]]: unquoteScalar(kv[2]) };
@@ -153,7 +286,7 @@ function parseFrontmatter(text: string): Record<string, unknown> {
       }
       const attrMatch = /^[ \t]+([a-z_]+):\s*(.*)$/.exec(sub);
       if (attrMatch && currentObj) {
-        currentObj[attrMatch[1]] = unquoteScalar(attrMatch[2]);
+        currentObj[attrMatch[1]] = unquoteScalar(stripYamlComment(attrMatch[2]));
       }
     }
     if (currentObj) items.push(currentObj);
@@ -172,7 +305,7 @@ function checkRecordStaleness(root: string, text: string, dirtyFiles: Set<string
 
   if (Array.isArray(fm.code_refs)) {
     for (const ref of fm.code_refs) {
-      if (!ref || typeof ref !== "object" || typeof (ref as Record<string, unknown>).path !== "string") {
+      if (!ref || typeof ref !== "object" || typeof (ref as Record<string, unknown>).path !== "string" || !((ref as Record<string, unknown>).path as string).trim()) {
         reasons.push("invalid code_ref entry");
         continue;
       }
@@ -268,16 +401,44 @@ function getVerifiedCodeFiles(realRoot: string, catalogPath: string, codeFiles: 
   return files;
 }
 
+function collectRecordCandidates(realRoot: string): string[] {
+  const candidates: string[] = [];
+  if (existsSync(resolve(realRoot, "PROJECT.md"))) {
+    candidates.push("PROJECT.md");
+  }
+  const projDir = resolve(realRoot, "docs/project");
+  if (existsSync(projDir)) {
+    const found: string[] = [];
+    const walk = (absDir: string, relDir: string) => {
+      for (const ent of readdirSync(absDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+        if (ent.name === ".git" || ent.name === "node_modules") continue;
+        const childAbs = resolve(absDir, ent.name);
+        const childRel = `${relDir}/${ent.name}`;
+        if (ent.isDirectory()) {
+          walk(childAbs, childRel);
+        } else if (ent.name.endsWith(".md")) {
+          found.push(childRel);
+        }
+      }
+    };
+    try {
+      if (lstatSync(projDir).isSymbolicLink()) {
+        found.push("docs/project/PROJECT.md");
+      } else {
+        walk(projDir, "docs/project");
+      }
+    } catch {
+      // Unreadable directory
+    }
+    candidates.push(...found.sort());
+  }
+  return candidates;
+}
+
 export function checkRepoDrift(root: string) {
   const realRoot = realpathSync(root);
   const dirty = gitDirtyFiles(realRoot);
-  const candidates = ["PROJECT.md", "docs/project/ARCHITECTURE.md"];
-  const decDir = resolve(realRoot, "docs/project/decisions");
-  if (existsSync(decDir)) {
-    for (const f of readdirSync(decDir).sort()) {
-      if (f.endsWith(".md")) candidates.push(`docs/project/decisions/${f}`);
-    }
-  }
+  const candidates = collectRecordCandidates(realRoot);
   const stale: { record: string; reasons: string[] }[] = [];
   let checked = 0;
   for (const rel of candidates) {
@@ -285,11 +446,12 @@ export function checkRepoDrift(root: string) {
       const abs = safeLocalFile(realRoot, rel);
       const text = readFileSync(abs, "utf8");
       const fm = parseFrontmatter(text);
-      if (Array.isArray(fm.code_refs) || Array.isArray(fm.evidence)) checked++;
+      if (Array.isArray(fm.code_refs) || Array.isArray(fm.evidence) || fm.__malformedCodeRefs) checked++;
       const d = checkRecordStaleness(realRoot, text, dirty);
       if (d.stale) stale.push({ record: rel, reasons: d.reasons });
-    } catch {
-      continue;
+    } catch (err) {
+      checked++;
+      stale.push({ record: rel, reasons: [err instanceof Error ? err.message : String(err)] });
     }
   }
   return { schema: "record-drift/v1", valid: stale.length === 0, checked, stale };

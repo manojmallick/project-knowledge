@@ -312,17 +312,30 @@ const all = [
 
 const passed = all.filter(x => x.passed).length;
 const failed = all.filter(x => !x.passed);
+const tokCases = all.filter(x => x.savedPct !== undefined);
+const moreTokensCases = tokCases.filter(x => x.outTok > x.baselineTok);
+
+function formatTokenSummary(r) {
+  if (r.savedPct === undefined) return "";
+  if (r.outTok <= r.baselineTok) {
+    const pct = r.baselineTok > 0 ? (((r.baselineTok - r.outTok) / r.baselineTok) * 100).toFixed(1) : "0.0";
+    return ` | ${r.outTok}/${r.baselineTok} tok (saves ${pct}%)`;
+  }
+  const pct = r.baselineTok > 0 ? (((r.outTok - r.baselineTok) / r.baselineTok) * 100).toFixed(1) : "0.0";
+  return ` | ${r.outTok}/${r.baselineTok} tok (uses ${pct}% more)`;
+}
 
 console.log("\n=== MCP Benchmark Summary ===");
+console.log("(PASS = expected content/constraints matched; token deltas vs raw baseline shown alongside)");
 for (const r of all) {
   const status = r.passed ? "PASS" : "FAIL";
   const timing = r.coldMs !== undefined ? (r.warmMs !== undefined ? `${r.coldMs}ms cold / ${r.warmMs}ms warm` : `${r.coldMs}ms`) : "-";
-  const savings = r.savedPct !== undefined ? ` | ${r.outTok}/${r.baselineTok} tok (-${r.savedPct}%)` : "";
+  const savings = formatTokenSummary(r);
   const note = r.note ? ` | ${r.note}` : "";
   console.log(`[${status}] ${r.suite}/${r.id} | ${timing}${savings}${note}`);
 }
 
-console.log(`\nTotal: ${passed}/${all.length} passed.`);
+console.log(`\nTotal: ${passed}/${all.length} passed (PASS = expected content/checks matched). ${moreTokensCases.length}/${tokCases.length} token-measured case(s) used more tokens than baseline.`);
 if (failed.length) {
   console.log("\n=== Still Not Working / Known Gaps ===");
   for (const f of failed) {

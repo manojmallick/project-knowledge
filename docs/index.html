@@ -460,7 +460,8 @@
     </aside>
   </div>
 
-  <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/marked@18.3.0/lib/marked.umd.js" integrity="sha384-hH4NOxDIQY57RnVrD2fqqLH/RL4DK2iPPnw/nHh2KuepyxA6z62hUUPNnuXf6AMX" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/dompurify@3.5.0/dist/purify.min.js" integrity="sha384-DOUwTXbuiiQxlONuue5N42674XXDfjIJ/LTPtJMZ2ZV1Ir4NRQ3OnM/yM505YQAc" crossorigin="anonymous"></script>
   <script>
     const PAGES = [
       { path: "guide/overview.md", title: "Overview", group: "Guide" },
@@ -505,14 +506,24 @@
         const res = await fetch(page);
         if (!res.ok) throw new Error("Not found");
         currentMd = await res.text();
-        content.innerHTML = window.marked ? window.marked.parse(currentMd) : `<pre>${escapeHtml(currentMd)}</pre>`;
+        if (window.marked && window.DOMPurify) {
+          content.innerHTML = window.DOMPurify.sanitize(window.marked.parse(currentMd));
+        } else {
+          content.innerHTML = `<pre>${escapeHtml(currentMd)}</pre>`;
+        }
         content.querySelectorAll("a").forEach(a => {
           const href = a.getAttribute("href") || "";
-          if (href.endsWith(".md") && !href.startsWith("http")) {
+          if (href.startsWith("http") || href.startsWith("#")) return;
+          const target = resolveDocPath(page, href);
+          if (PAGES.some(p => p.path === target)) {
             a.addEventListener("click", e => {
               e.preventDefault();
-              location.hash = "#" + resolveDocPath(page, href);
+              location.hash = "#" + target;
             });
+          } else if (href.startsWith("../../")) {
+            a.href = "https://github.com/manojmallick/project-knowledge/blob/main/" + href.slice(6);
+            a.target = "_blank";
+            a.rel = "noreferrer";
           }
         });
         buildToc();
