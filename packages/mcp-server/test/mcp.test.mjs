@@ -414,3 +414,88 @@ test("v0.1.1 #5 & #6: bench output never uses '--%' and docs/index.html pins mar
   assert.match(html, /crossorigin="anonymous"/);
   assert.match(html, /DOMPurify\.sanitize\(/);
 });
+
+test("Step 2 A: external benchmark pins commits, ignores reports/, compares vs catalog & answerFiles, and prints saves/uses more + matched items", async () => {
+  const gitignore = readFileSync(resolve("../../.gitignore"), "utf8");
+  assert.match(gitignore, /^reports\/$/m, ".gitignore must ignore reports/");
+
+  const extRepos = JSON.parse(readFileSync(resolve("bench/external-repos.json"), "utf8")).repos;
+  assert.ok(extRepos.length >= 7);
+  for (const r of extRepos) {
+    assert.match(r.commit ?? "", /^[0-9a-f]{40}$/i, `${r.id} must pin a 40-hex commit SHA`);
+    for (const c of r.cases) {
+      assert.ok(Array.isArray(c.answerFiles) && c.answerFiles.length > 0, `${r.id}/${c.id} must list answerFiles`);
+    }
+  }
+
+  const ext = await import("../bench/external.mjs");
+  assert.equal(typeof ext.formatTokenComparison, "function");
+  assert.equal(typeof ext.evaluateCaseExpectations, "function");
+  assert.equal(typeof ext.validateRepoPinConfig, "function");
+  assert.equal(typeof ext.writeCombinedReport, "function");
+
+  assert.throws(() => ext.validateRepoPinConfig({ id: "bad", url: "https://example.com/repo.git" }), /commit/i);
+  assert.throws(() => ext.validateRepoPinConfig({ id: "bad", url: "https://example.com/repo.git", commit: "main" }), /40-character/i);
+
+  assert.equal(ext.formatTokenComparison(400, 50000, "whole catalog"), "400/50,000 tok (saves 99.2% vs whole catalog)");
+  assert.equal(ext.formatTokenComparison(1200, 1000, "answer files"), "1,200/1,000 tok (uses 20.0% more vs answer files)");
+
+  const evalRes = ext.evaluateCaseExpectations(
+    { id: "C1", expectAnySymbol: ["Alpha", "Beta"], expectAnyPathSubstring: ["src/alpha", "src/missing"] },
+    { code: [{ symbol: "Alpha", path: "src/alpha.ts" }], outlines: [] },
+  );
+  assert.equal(evalRes.passed, true);
+  assert.deepEqual(evalRes.matchedExpected, ["symbol:Alpha", "path:src/alpha"]);
+  assert.deepEqual(evalRes.missedExpected, ["symbol:Beta", "path:src/missing"]);
+
+  const md = ext.writeCombinedReport([{
+    schema: "external-bench/v1",
+    generatedAt: "2026-11-26T00:00:00Z",
+    id: "demo",
+    name: "owner/demo",
+    commit: "0123456789abcdef0123456789abcdef01234567",
+    language: "TypeScript",
+    indexedFiles: 10,
+    catalogTokens: 10000,
+    casesPassed: 1,
+    casesTotal: 1,
+    cases: [{
+      id: "DEMO-1",
+      passed: true,
+      coldMs: 1.2,
+      warmMs: 0.4,
+      outTok: 1200,
+      catalogTokens: 10000,
+      catalogSavedPct: 88.0,
+      answerFiles: ["src/a.ts"],
+      answerFilesTokens: 1000,
+      answerSavedPct: -20.0,
+      matchedExpected: ["symbol:Alpha"],
+      missedExpected: ["symbol:Beta"],
+      gotSymbols: ["Alpha"],
+      gotPaths: ["src/a.ts"],
+      reason: "",
+    }],
+    largestFile: {
+      path: "src/a.ts",
+      totalLines: 100,
+      fullFileTokens: 1000,
+      outlineMs: 1.0,
+      outlineSymbols: 3,
+      outlineTokens: 120,
+      outlineSavedPct: 88.0,
+      sliceMs: 0.5,
+      sliceTokens: 80,
+      sliceSavedPct: 92.0,
+    },
+  }], { writeFiles: false });
+
+  assert.ok(!/--\d|-\d+(?:\.\d+)?%/.test(md), "Report must not contain '--%' or '-X%' percentages");
+  assert.match(md, /0123456789ab/);
+  assert.match(md, /vs whole catalog/i);
+  assert.match(md, /vs answer files/i);
+  assert.match(md, /uses 20\.0% more/);
+  assert.match(md, /saves 88\.0%/);
+  assert.match(md, /matched=\[symbol:Alpha\]/);
+  assert.match(md, /missed=\[symbol:Beta\]/);
+});

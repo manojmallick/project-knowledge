@@ -5,6 +5,7 @@
       "name": "sindresorhus/ky",
       "size": "Small",
       "url": "https://github.com/sindresorhus/ky.git",
+      "commit": "3541888878c4d303a8bc2ad61815f4e048f55a5d",
       "language": "TypeScript",
       "sourceRoots": ["source"],
       "extensions": [".ts"],
@@ -14,13 +15,15 @@
           "id": "KY-CORE",
           "tool": "get_project_context",
           "args": { "query": "Where is Ky class or create implemented?" },
-          "expectAnySymbol": ["Ky", "create"]
+          "expectAnySymbol": ["Ky", "create"],
+          "answerFiles": ["source/core/Ky.ts", "source/index.ts"]
         },
         {
           "id": "KY-RETRY",
           "tool": "get_project_context",
           "args": { "query": "How does retry or calculateRetryDelay work?" },
-          "expectAnySymbol": ["retry", "calculateRetryDelay", "HTTPError"]
+          "expectAnySymbol": ["retry", "calculateRetryDelay", "HTTPError"],
+          "answerFiles": ["source/core/Ky.ts", "source/errors/HTTPError.ts"]
         }
       ]
     },
@@ -29,6 +32,7 @@
       "name": "honojs/hono",
       "size": "Big",
       "url": "https://github.com/honojs/hono.git",
+      "commit": "9c2f2948498434506f9ebc77a213bf67a2da5603",
       "language": "TypeScript / TSX",
       "sourceRoots": ["src"],
       "extensions": [".ts", ".tsx"],
@@ -38,25 +42,33 @@
           "id": "HONO-ROUTER",
           "tool": "get_project_context",
           "args": { "query": "How does RegExpRouter or SmartRouter match routes?" },
-          "expectAnySymbol": ["RegExpRouter", "SmartRouter", "TrieRouter"]
+          "expectAnySymbol": ["RegExpRouter", "SmartRouter", "TrieRouter"],
+          "answerFiles": [
+            "src/router/reg-exp-router/router.ts",
+            "src/router/smart-router/router.ts",
+            "src/router/trie-router/router.ts"
+          ]
         },
         {
           "id": "HONO-CONTEXT",
           "tool": "get_project_context",
           "args": { "query": "Where is Context or HonoRequest implemented?" },
-          "expectAnySymbol": ["Context", "HonoRequest"]
+          "expectAnySymbol": ["Context", "HonoRequest"],
+          "answerFiles": ["src/context.ts", "src/request.ts"]
         },
         {
           "id": "HONO-JSX",
           "tool": "get_project_context",
           "args": { "query": "How does jsx or jsxRenderer work in src/jsx?" },
-          "expectAnyPathSubstring": ["src/jsx/"]
+          "expectAnyPathSubstring": ["src/jsx/"],
+          "answerFiles": ["src/jsx/base.ts", "src/middleware/jsx-renderer/index.ts"]
         },
         {
           "id": "HONO-JWT",
           "tool": "get_project_context",
           "args": { "query": "Where is jwt middleware verify or sign?" },
-          "expectAnyPathSubstring": ["jwt"]
+          "expectAnyPathSubstring": ["jwt"],
+          "answerFiles": ["src/middleware/jwt/jwt.ts", "src/utils/jwt/jwt.ts"]
         }
       ]
     },
@@ -65,6 +77,7 @@
       "name": "pallets/flask",
       "size": "Small",
       "url": "https://github.com/pallets/flask.git",
+      "commit": "49943b5a94413a530761350f04e896f76e8d620e",
       "language": "Python",
       "sourceRoots": ["src/flask"],
       "extensions": [".py"],
@@ -74,25 +87,29 @@
           "id": "FLASK-APP",
           "tool": "get_project_context",
           "args": { "query": "Where is the Flask application class implemented?" },
-          "expectAnySymbol": ["Flask"]
+          "expectAnySymbol": ["Flask"],
+          "answerFiles": ["src/flask/app.py"]
         },
         {
           "id": "FLASK-BLUEPRINT",
           "tool": "get_project_context",
           "args": { "query": "Where is Blueprint or BlueprintSetupState defined?" },
-          "expectAnySymbol": ["Blueprint", "BlueprintSetupState"]
+          "expectAnySymbol": ["Blueprint", "BlueprintSetupState"],
+          "answerFiles": ["src/flask/blueprints.py", "src/flask/sansio/blueprints.py"]
         },
         {
           "id": "FLASK-JSON",
           "tool": "get_project_context",
           "args": { "query": "Where is jsonify implemented?" },
-          "expectAnySymbol": ["jsonify"]
+          "expectAnySymbol": ["jsonify"],
+          "answerFiles": ["src/flask/json/__init__.py"]
         },
         {
           "id": "FLASK-CTX",
           "tool": "get_project_context",
           "args": { "query": "How do AppContext and RequestContext work?" },
-          "expectAnySymbol": ["AppContext", "RequestContext"]
+          "expectAnySymbol": ["AppContext", "RequestContext"],
+          "answerFiles": ["src/flask/ctx.py"]
         }
       ]
     },
@@ -101,6 +118,7 @@
       "name": "fastapi/fastapi",
       "size": "Medium",
       "url": "https://github.com/fastapi/fastapi.git",
+      "commit": "05e6df7e906c3decba377c37548019973f40bf15",
       "language": "Python",
       "sourceRoots": ["fastapi"],
       "extensions": [".py"],
@@ -110,19 +128,26 @@
           "id": "FASTAPI-APP",
           "tool": "get_project_context",
           "args": { "query": "Where is the FastAPI class defined?" },
-          "expectAnySymbol": ["FastAPI"]
+          "expectAnySymbol": ["FastAPI"],
+          "answerFiles": ["fastapi/applications.py"]
         },
         {
           "id": "FASTAPI-ROUTER",
           "tool": "get_project_context",
           "args": { "query": "Where is APIRouter or APIRoute implemented?" },
-          "expectAnySymbol": ["APIRouter", "APIRoute"]
+          "expectAnySymbol": ["APIRouter", "APIRoute"],
+          "answerFiles": ["fastapi/routing.py"]
         },
         {
           "id": "FASTAPI-DEPENDS",
           "tool": "get_project_context",
           "args": { "query": "How does Depends or Dependant work?" },
-          "expectAnySymbol": ["Depends", "Dependant"]
+          "expectAnySymbol": ["Depends", "Dependant"],
+          "answerFiles": [
+            "fastapi/params.py",
+            "fastapi/param_functions.py",
+            "fastapi/dependencies/models.py"
+          ]
         }
       ]
     },
@@ -131,6 +156,7 @@
       "name": "gin-gonic/gin",
       "size": "Medium",
       "url": "https://github.com/gin-gonic/gin.git",
+      "commit": "0f09c3a9b4626d9fe9979cf4d0521d6ae32ab646",
       "language": "Go",
       "sourceRoots": ["."],
       "extensions": [".go"],
@@ -140,25 +166,29 @@
           "id": "GIN-ENGINE",
           "tool": "get_project_context",
           "args": { "query": "Where is Engine or ServeHTTP or New in gin?" },
-          "expectAnySymbol": ["Engine", "ServeHTTP", "New", "Default"]
+          "expectAnySymbol": ["Engine", "ServeHTTP", "New", "Default"],
+          "answerFiles": ["gin.go"]
         },
         {
           "id": "GIN-CONTEXT",
           "tool": "get_project_context",
           "args": { "query": "How does Context JSON or Bind work?" },
-          "expectAnySymbol": ["Context", "JSON", "Bind", "ShouldBind"]
+          "expectAnySymbol": ["Context", "JSON", "Bind", "ShouldBind"],
+          "answerFiles": ["context.go"]
         },
         {
           "id": "GIN-ROUTER",
           "tool": "get_project_context",
           "args": { "query": "Where is RouterGroup Handle or addRoute?" },
-          "expectAnySymbol": ["RouterGroup", "Handle", "addRoute"]
+          "expectAnySymbol": ["RouterGroup", "Handle", "addRoute"],
+          "answerFiles": ["routergroup.go", "gin.go"]
         },
         {
           "id": "GIN-RECOVERY",
           "tool": "get_project_context",
           "args": { "query": "Where is RecoveryWithWriter middleware?" },
-          "expectAnySymbol": ["RecoveryWithWriter", "Recovery"]
+          "expectAnySymbol": ["RecoveryWithWriter", "Recovery"],
+          "answerFiles": ["recovery.go"]
         }
       ]
     },
@@ -167,6 +197,7 @@
       "name": "BurntSushi/ripgrep",
       "size": "Medium",
       "url": "https://github.com/BurntSushi/ripgrep.git",
+      "commit": "3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f",
       "language": "Rust",
       "sourceRoots": ["crates"],
       "extensions": [".rs"],
@@ -176,25 +207,35 @@
           "id": "RG-SEARCHER",
           "tool": "get_project_context",
           "args": { "query": "Where is Searcher or SearcherBuilder implemented?" },
-          "expectAnySymbol": ["Searcher", "SearcherBuilder"]
+          "expectAnySymbol": ["Searcher", "SearcherBuilder"],
+          "answerFiles": ["crates/searcher/src/searcher/mod.rs"]
         },
         {
           "id": "RG-PRINTER",
           "tool": "get_project_context",
           "args": { "query": "Where is Standard or JSON printer implemented?" },
-          "expectAnySymbol": ["Standard", "JSON", "Summary"]
+          "expectAnySymbol": ["Standard", "JSON", "Summary"],
+          "answerFiles": [
+            "crates/printer/src/standard.rs",
+            "crates/printer/src/json.rs"
+          ]
         },
         {
           "id": "RG-REGEX",
           "tool": "get_project_context",
           "args": { "query": "Where is RegexMatcher or RegexMatcherBuilder?" },
-          "expectAnySymbol": ["RegexMatcher", "RegexMatcherBuilder"]
+          "expectAnySymbol": ["RegexMatcher", "RegexMatcherBuilder"],
+          "answerFiles": [
+            "crates/regex/src/matcher.rs",
+            "crates/pcre2/src/matcher.rs"
+          ]
         },
         {
           "id": "RG-WALK",
           "tool": "get_project_context",
           "args": { "query": "Where is WalkBuilder or WalkParallel?" },
-          "expectAnySymbol": ["WalkBuilder", "WalkParallel"]
+          "expectAnySymbol": ["WalkBuilder", "WalkParallel"],
+          "answerFiles": ["crates/ignore/src/walk.rs"]
         }
       ]
     },
@@ -203,6 +244,7 @@
       "name": "TanStack/query",
       "size": "Big",
       "url": "https://github.com/TanStack/query.git",
+      "commit": "18b1aded329058c074cda6b1c1a08aba73fdc914",
       "language": "TypeScript / TSX",
       "sourceRoots": ["packages"],
       "extensions": [".ts", ".tsx"],
@@ -212,19 +254,28 @@
           "id": "TQ-CLIENT",
           "tool": "get_project_context",
           "args": { "query": "Where is QueryClient implemented?" },
-          "expectAnySymbol": ["QueryClient"]
+          "expectAnySymbol": ["QueryClient"],
+          "answerFiles": ["packages/query-core/src/queryClient.ts"]
         },
         {
           "id": "TQ-OBSERVER",
           "tool": "get_project_context",
           "args": { "query": "Where is QueryObserver or useQuery implemented?" },
-          "expectAnySymbol": ["QueryObserver", "useQuery"]
+          "expectAnySymbol": ["QueryObserver", "useQuery"],
+          "answerFiles": [
+            "packages/query-core/src/queryObserver.ts",
+            "packages/react-query/src/useQuery.ts"
+          ]
         },
         {
           "id": "TQ-CACHE",
           "tool": "get_project_context",
           "args": { "query": "Where is QueryCache or MutationCache implemented?" },
-          "expectAnySymbol": ["QueryCache", "MutationCache"]
+          "expectAnySymbol": ["QueryCache", "MutationCache"],
+          "answerFiles": [
+            "packages/query-core/src/queryCache.ts",
+            "packages/query-core/src/mutationCache.ts"
+          ]
         }
       ]
     }
