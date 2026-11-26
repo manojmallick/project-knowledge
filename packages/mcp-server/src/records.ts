@@ -407,23 +407,45 @@ export interface SessionSeen {
   code: Map<string, string>;
 }
 
-const resolvedCatalogCache = new Map<string, { mtimeMs: number; files: { rel: string; abs: string }[] }>();
+export interface SkippedCatalogFile {
+  path: string;
+  reason: string;
+}
 
-function getVerifiedCodeFiles(realRoot: string, catalogPath: string, codeFiles: string[]): { rel: string; abs: string }[] {
+const resolvedCatalogCache = new Map<string, { mtimeMs: number; files: { rel: string; abs: string }[]; skipped: SkippedCatalogFile[] }>();
+
+function formatCatalogSkipReason(relPath: string, err: unknown): string {
+  const code = (err as NodeJS.ErrnoException | undefined)?.code;
+  if (code === "ENOENT") return `Missing catalogued file: ${relPath}`;
+  if (code === "EACCES" || code === "EPERM") return `Unreadable catalogued file: ${relPath}`;
+  if (err instanceof Error && /^(?:Unsafe relative path|Path escapes project root|Symlink not supported|Not a file|File exceeds 256 KiB limit): /.test(err.message)) {
+    return err.message;
+  }
+  return `Skipped catalogued file (${code ?? "error"}): ${relPath}`;
+}
+
+function getVerifiedCodeFiles(
+  realRoot: string,
+  catalogPath: string,
+  codeFiles: string[],
+): { files: { rel: string; abs: string }[]; skipped: SkippedCatalogFile[] } {
   const st = statSync(catalogPath);
   const cached = resolvedCatalogCache.get(realRoot);
-  if (cached && cached.mtimeMs === st.mtimeMs) return cached.files;
+  if (cached && cached.mtimeMs === st.mtimeMs) {
+    return { files: cached.files, skipped: cached.skipped };
+  }
 
   const files: { rel: string; abs: string }[] = [];
+  const skipped: SkippedCatalogFile[] = [];
   for (const rel of codeFiles) {
     try {
       files.push({ rel, abs: safeLocalFile(realRoot, rel) });
-    } catch {
-      continue;
+    } catch (err) {
+      skipped.push({ path: rel, reason: formatCatalogSkipReason(rel, err) });
     }
   }
-  resolvedCatalogCache.set(realRoot, { mtimeMs: st.mtimeMs, files });
-  return files;
+  resolvedCatalogCache.set(realRoot, { mtimeMs: st.mtimeMs, files, skipped });
+  return { files, skipped };
 }
 
 function collectRecordCandidates(realRoot: string): string[] {
@@ -560,10 +582,13 @@ export async function buildProjectContext(
   const codeFiles = catalog.codeFiles ?? [];
   const symbolCandidates: { file: string; entry: SymbolEntry; score: number; abs: string }[] = [];
   const runCodeSearch = task === "behavior" || task === "maintenance" || qTokens.size >= 2;
-  const resolvedFiles = runCodeSearch ? getVerifiedCodeFiles(realRoot, catalogPath, codeFiles) : [];
+  const verifiedCatalog = getVerifiedCodeFiles(realRoot, catalogPath, codeFiles);
+  const resolvedFiles = runCodeSearch ? verifiedCatalog.files : [];
+  const skippedByPath = new Map<string, string>(verifiedCatalog.skipped.map(s => [s.path, s.reason]));
 
   if (runCodeSearch) {
-    const candidates = await queryCandidateFiles(realRoot, resolvedFiles, qTokens, query);
+    const { candidates, skipped: runtimeSkipped } = await queryCandidateFiles(realRoot, resolvedFiles, qTokens, query);
+    for (const s of runtimeSkipped) skippedByPath.set(s.path, s.reason);
     for (const { rel, abs, ast } of candidates) {
       const pathTokens = tokenize(rel);
       for (const sym of ast.symbols) {
@@ -695,7 +720,7 @@ export async function buildProjectContext(
   if (neededCallees.size > 0 && codeBlocks.length < maxSymbols) {
     const calleeFiles = new Set<string>();
     for (const c of neededCallees) {
-      const matches = await queryCandidateFiles(realRoot, resolvedFiles, new Set(), c);
+      const { candidates: matches } = await queryCandidateFiles(realRoot, resolvedFiles, new Set(), c);
       for (const m of matches) calleeFiles.add(m.rel);
     }
     for (const rel of calleeFiles) {
@@ -799,6 +824,10 @@ export async function buildProjectContext(
     return b;
   });
 
+  const skippedFiles: SkippedCatalogFile[] = [...skippedByPath.entries()]
+    .map(([path, reason]) => ({ path, reason }))
+    .sort((a, b) => a.path.localeCompare(b.path));
+
   return {
     schema: "knowledge-mcp-context/v1",
     projectId: catalog.projectId ?? posix.basename(realRoot),
@@ -809,6 +838,7 @@ export async function buildProjectContext(
     code: formattedCode,
     ...(outlines.length ? { outlines } : {}),
     ...(evidenceAlerts.length ? { evidenceAlerts } : {}),
+    ...(skippedFiles.length ? { skippedFiles } : {}),
     omitted,
   };
 }

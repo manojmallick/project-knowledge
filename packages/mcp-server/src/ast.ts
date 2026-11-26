@@ -28,8 +28,11 @@ export interface RepoSearchIndex {
   fileTokens: Map<string, string[]>;
   fileSyms: Map<string, string[]>;
   fileMeta: Map<string, { abs: string; mtimeMs: number }>;
+  skippedFiles: Map<string, string>;
   lastSyncedAt: number;
 }
+
+const MAX_INDEXABLE_BYTES = 256 * 1024;
 
 const repoIndexes = new Map<string, RepoSearchIndex>();
 
@@ -364,12 +367,17 @@ function evictFile(idx: RepoSearchIndex, relPath: string, absPath?: string): voi
   if (meta) cache.delete(meta.abs);
 }
 
+export interface CandidateQueryResult {
+  candidates: { rel: string; abs: string; ast: FileAstCache }[];
+  skipped: { path: string; reason: string }[];
+}
+
 export async function queryCandidateFiles(
   rootKey: string,
   files: { rel: string; abs: string }[],
   qTokens: Set<string>,
   query: string,
-): Promise<{ rel: string; abs: string; ast: FileAstCache }[]> {
+): Promise<CandidateQueryResult> {
   let idx = repoIndexes.get(rootKey);
   if (!idx) {
     idx = {
@@ -378,6 +386,7 @@ export async function queryCandidateFiles(
       fileTokens: new Map(),
       fileSyms: new Map(),
       fileMeta: new Map(),
+      skippedFiles: new Map(),
       lastSyncedAt: 0,
     };
     repoIndexes.set(rootKey, idx);
@@ -385,6 +394,7 @@ export async function queryCandidateFiles(
 
   const now = Date.now();
   if (now - idx.lastSyncedAt > 1500) {
+    idx.skippedFiles.clear();
     const currentRels = new Set(files.map(f => f.rel));
     for (const cachedRel of [...idx.fileMeta.keys()]) {
       if (!currentRels.has(cachedRel)) evictFile(idx, cachedRel);
@@ -393,8 +403,15 @@ export async function queryCandidateFiles(
       let st;
       try {
         st = statSync(abs);
-      } catch {
+      } catch (err) {
         evictFile(idx, rel, abs);
+        const code = (err as NodeJS.ErrnoException)?.code;
+        idx.skippedFiles.set(rel, code === "ENOENT" ? `Missing catalogued file: ${rel}` : `Unreadable catalogued file: ${rel}`);
+        continue;
+      }
+      if (st.size > MAX_INDEXABLE_BYTES) {
+        evictFile(idx, rel, abs);
+        idx.skippedFiles.set(rel, `File exceeds 256 KiB limit: ${rel}`);
         continue;
       }
       const prev = idx.fileMeta.get(rel);
@@ -419,6 +436,7 @@ export async function queryCandidateFiles(
         idx.fileMeta.set(rel, { abs, mtimeMs: st.mtimeMs });
       } catch {
         evictFile(idx, rel, abs);
+        idx.skippedFiles.set(rel, `Unparseable or unreadable catalogued file: ${rel}`);
       }
     }
     idx.lastSyncedAt = now;
@@ -438,13 +456,23 @@ export async function queryCandidateFiles(
     const meta = idx.fileMeta.get(rel);
     if (!meta) continue;
     try {
-      statSync(meta.abs);
-    } catch {
+      const st = statSync(meta.abs);
+      if (st.size > MAX_INDEXABLE_BYTES) {
+        evictFile(idx, rel, meta.abs);
+        idx.skippedFiles.set(rel, `File exceeds 256 KiB limit: ${rel}`);
+        continue;
+      }
+    } catch (err) {
       evictFile(idx, rel, meta.abs);
+      const code = (err as NodeJS.ErrnoException)?.code;
+      idx.skippedFiles.set(rel, code === "ENOENT" ? `Missing catalogued file: ${rel}` : `Unreadable catalogued file: ${rel}`);
       continue;
     }
     const ast = cache.get(meta.abs);
     if (ast) out.push({ rel, abs: meta.abs, ast });
   }
-  return out;
+  const skipped = [...idx.skippedFiles.entries()]
+    .map(([path, reason]) => ({ path, reason }))
+    .sort((a, b) => a.path.localeCompare(b.path));
+  return { candidates: out, skipped };
 }

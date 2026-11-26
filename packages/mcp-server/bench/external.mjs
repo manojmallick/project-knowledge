@@ -136,8 +136,12 @@ export function evaluateCaseExpectations(spec, parsed) {
     failures.push(`expected path matching [${expectedSubs.join(", ")}], got [${gotPaths.join(", ") || "none"}]`);
   }
 
+  const passed = failures.length === 0;
+  const matchStatus = !passed ? "fail" : missedExpected.length > 0 ? "partial" : "full";
+
   return {
-    passed: failures.length === 0,
+    passed,
+    matchStatus,
     reason: failures.join("; "),
     matchedExpected,
     missedExpected,
@@ -257,13 +261,13 @@ async function benchRepo(cfg) {
     const r1 = await client.callTool(c.tool, c.args);
     const r2 = await client.callTool(c.tool, c.args); // warm
     const outTok = Math.ceil(Buffer.byteLength(r1.text, "utf8") / 4);
-    const catalogSavedPct = calcSavedPct(outTok, totalTok);
-    const answerSavedPct = calcSavedPct(outTok, answerFilesTokens);
+    const skippedFiles = r1.parsed?.skippedFiles ?? [];
 
     let evalRes;
     if (r1.isError || !r1.parsed) {
       evalRes = {
         passed: false,
+        matchStatus: "fail",
         reason: r1.isError ? (r1.text || "MCP tool returned error") : "MCP tool returned non-JSON response",
         matchedExpected: [],
         missedExpected: [
@@ -275,11 +279,20 @@ async function benchRepo(cfg) {
       };
     } else {
       evalRes = evaluateCaseExpectations(c, r1.parsed);
+      if (!evalRes.passed && skippedFiles.length > 0) {
+        const relevantSkips = skippedFiles.filter(s => answerFiles.includes(s.path));
+        const shownSkips = relevantSkips.length ? relevantSkips : skippedFiles;
+        evalRes.reason += ` (skipped catalog files: ${shownSkips.map(s => s.reason).join("; ")})`;
+      }
     }
+
+    const catalogSavedPct = evalRes.passed ? calcSavedPct(outTok, totalTok) : null;
+    const answerSavedPct = evalRes.passed ? calcSavedPct(outTok, answerFilesTokens) : null;
 
     cases.push({
       id: c.id,
       passed: evalRes.passed,
+      matchStatus: evalRes.matchStatus,
       coldMs: Number(r1.ms.toFixed(1)),
       warmMs: Number(r2.ms.toFixed(1)),
       outTok,
@@ -290,6 +303,7 @@ async function benchRepo(cfg) {
       answerSavedPct,
       matchedExpected: evalRes.matchedExpected,
       missedExpected: evalRes.missedExpected,
+      skippedFiles,
       codeCount: (r1.parsed?.code ?? []).length,
       outlineCount: (r1.parsed?.outlines ?? []).length,
       gotSymbols: evalRes.gotSymbols,
@@ -303,18 +317,25 @@ async function benchRepo(cfg) {
   const rOut = await client.callTool("get_file_outline", { path: largest.path });
   const outLineTok = Math.ceil(Buffer.byteLength(rOut.text, "utf8") / 4);
   const outlineSyms = rOut.parsed?.symbols ?? [];
+  const outlineOk = !rOut.isError && Boolean(rOut.parsed) && outlineSyms.length > 0 && (rOut.parsed?.totalLines ?? 0) > 0;
+
   let rSlice = null;
-  if (outlineSyms.length > 0) {
+  if (outlineOk) {
     const target = outlineSyms[Math.min(1, outlineSyms.length - 1)];
     const end = Math.min(target.end, target.start + 40);
     rSlice = await client.callTool("read_code_range", { path: largest.path, start: target.start, end });
   }
-  const sliceTok = rSlice ? Math.ceil(Buffer.byteLength(rSlice.text, "utf8") / 4) : 0;
+  const sliceOk = outlineOk && Boolean(rSlice) && !rSlice.isError && Boolean(rSlice.parsed);
+  const sliceTok = sliceOk ? Math.ceil(Buffer.byteLength(rSlice.text, "utf8") / 4) : 0;
 
   client.close();
 
+  const casesFull = cases.filter(x => x.matchStatus === "full").length;
+  const casesPartial = cases.filter(x => x.matchStatus === "partial").length;
+  const casesFailed = cases.filter(x => !x.passed).length;
+
   const report = {
-    schema: "external-bench/v2",
+    schema: "external-bench/v3",
     generatedAt: new Date().toISOString(),
     id: cfg.id,
     name: cfg.name,
@@ -324,6 +345,9 @@ async function benchRepo(cfg) {
     indexedFiles: codeFiles.length,
     catalogTokens: totalTok,
     casesPassed: cases.filter(x => x.passed).length,
+    casesFull,
+    casesPartial,
+    casesFailed,
     casesTotal: cases.length,
     cases,
     largestFile: {
@@ -334,11 +358,14 @@ async function benchRepo(cfg) {
       outlineSymbols: outlineSyms.length,
       totalSymbols: rOut.parsed?.totalSymbols ?? outlineSyms.length,
       truncated: Boolean(rOut.parsed?.truncated),
-      outlineTokens: outLineTok,
-      outlineSavedPct: calcSavedPct(outLineTok, largeTok),
+      outlineError: !outlineOk,
+      outlineSkippedReason: !outlineOk ? (rOut.isError ? rOut.text : "0 AST symbols extracted") : "",
+      outlineTokens: outlineOk ? outLineTok : null,
+      outlineSavedPct: outlineOk ? calcSavedPct(outLineTok, largeTok) : null,
       sliceMs: rSlice ? Number(rSlice.ms.toFixed(1)) : null,
-      sliceTokens: sliceTok,
-      sliceSavedPct: rSlice ? calcSavedPct(sliceTok, largeTok) : 0,
+      sliceError: !sliceOk,
+      sliceTokens: sliceOk ? sliceTok : null,
+      sliceSavedPct: sliceOk ? calcSavedPct(sliceTok, largeTok) : null,
     },
   };
 
@@ -347,33 +374,62 @@ async function benchRepo(cfg) {
   return report;
 }
 
+function classifyStatus(c) {
+  if (c.matchStatus) return c.matchStatus;
+  if (!c.passed) return "fail";
+  return (c.missedExpected ?? []).length > 0 ? "partial" : "full";
+}
+
+function formatLargestMetric(tokens, fullFileTokens, savedPct, skippedReason) {
+  if (savedPct === null || tokens === null) {
+    return skippedReason ? `n/a (${skippedReason})` : "n/a";
+  }
+  return formatTokenComparison(tokens, fullFileTokens, "full file");
+}
+
+function formatLargestCell(savedPct, tokens, fullFileTokens) {
+  if (savedPct === null || tokens === null) return "n/a";
+  return formatDeltaPhrase(tokens, fullFileTokens, "full file");
+}
+
 export function writeCombinedReport(reports, options = {}) {
   const writeFiles = options.writeFiles !== false;
   const rows = reports.map(r => {
     const avgCold = (r.cases.reduce((s, c) => s + c.coldMs, 0) / r.cases.length).toFixed(1);
     const avgWarm = (r.cases.reduce((s, c) => s + c.warmMs, 0) / r.cases.length).toFixed(1);
-    const totalOutTok = r.cases.reduce((s, c) => s + c.outTok, 0);
-    const totalCatalogTok = r.cases.reduce((s, c) => s + c.catalogTokens, 0);
-    const totalAnswerTok = r.cases.reduce((s, c) => s + c.answerFilesTokens, 0);
-    const catDelta = formatDeltaPhrase(totalOutTok, totalCatalogTok, "whole catalog");
-    const ansDelta = formatDeltaPhrase(totalOutTok, totalAnswerTok, "answer files");
-    const outDelta = formatDeltaPhrase(r.largestFile.outlineTokens, r.largestFile.fullFileTokens, "full file");
-    const sliceDelta = formatDeltaPhrase(r.largestFile.sliceTokens, r.largestFile.fullFileTokens, "full file");
+    const passingCases = r.cases.filter(c => c.passed);
+    const fullCount = r.cases.filter(c => classifyStatus(c) === "full").length;
+    const partialCount = r.cases.filter(c => classifyStatus(c) === "partial").length;
+    const failCount = r.cases.filter(c => !c.passed).length;
+
+    const totalOutTok = passingCases.reduce((s, c) => s + c.outTok, 0);
+    const totalCatalogTok = passingCases.reduce((s, c) => s + c.catalogTokens, 0);
+    const totalAnswerTok = passingCases.reduce((s, c) => s + c.answerFilesTokens, 0);
+    const catDelta = passingCases.length > 0 ? formatDeltaPhrase(totalOutTok, totalCatalogTok, "whole catalog") : "n/a";
+    const ansDelta = passingCases.length > 0 ? formatDeltaPhrase(totalOutTok, totalAnswerTok, "answer files") : "n/a";
+
+    const outCell = formatLargestCell(r.largestFile.outlineSavedPct, r.largestFile.outlineTokens, r.largestFile.fullFileTokens);
+    const sliceCell = formatLargestCell(r.largestFile.sliceSavedPct, r.largestFile.sliceTokens, r.largestFile.fullFileTokens);
     const shortSha = (r.commit ?? "unpinned").slice(0, 12);
-    return `| ${r.name} (\`${shortSha}\`) | ${r.language} | ${r.indexedFiles} | ${r.catalogTokens.toLocaleString("en-US")} | ${r.casesPassed}/${r.casesTotal} | ${avgCold}ms / ${avgWarm}ms | ${catDelta} | ${ansDelta} | ${outDelta} / ${sliceDelta} |`;
+    return `| ${r.name} (\`${shortSha}\`) | ${r.language} | ${r.indexedFiles} | ${r.catalogTokens.toLocaleString("en-US")} | ${r.casesPassed}/${r.casesTotal} (${fullCount} full / ${partialCount} partial / ${failCount} fail) | ${avgCold}ms / ${avgWarm}ms | ${catDelta} | ${ansDelta} | ${outCell} / ${sliceCell} |`;
   });
 
   const allCases = reports.flatMap(r => r.cases.map(c => ({ repo: r.name, ...c })));
-  const moreThanAnswer = allCases.filter(c => c.outTok > c.answerFilesTokens);
-  const moreThanCatalog = allCases.filter(c => c.outTok > c.catalogTokens);
+  const passingCases = allCases.filter(c => c.passed);
+  const fullTotal = allCases.filter(c => classifyStatus(c) === "full").length;
+  const partialTotal = allCases.filter(c => classifyStatus(c) === "partial").length;
+  const failTotal = allCases.filter(c => !c.passed).length;
+  const moreThanAnswer = passingCases.filter(c => c.outTok > c.answerFilesTokens);
+  const moreThanCatalog = passingCases.filter(c => c.outTok > c.catalogTokens);
 
   const gaps = [];
   for (const r of reports) {
     for (const c of r.cases.filter(x => !x.passed)) {
       gaps.push(`- **${r.name} / ${c.id}**: ${c.reason} (matched=[${c.matchedExpected.join(", ") || "none"}], missed=[${c.missedExpected.join(", ") || "none"}])`);
     }
-    if (r.largestFile.outlineSymbols === 0) {
-      gaps.push(`- **${r.name} / Largest File (${r.largestFile.path})**: 0 AST symbols extracted!`);
+    if (r.largestFile.outlineError || r.largestFile.outlineSymbols === 0) {
+      const reason = r.largestFile.outlineSkippedReason || "0 AST symbols extracted";
+      gaps.push(`- **${r.name} / Largest File (${r.largestFile.path})**: skipped/failed (${reason})`);
     }
   }
 
@@ -382,33 +438,43 @@ export function writeCombinedReport(reports, options = {}) {
     "",
     `Generated: ${new Date().toISOString()}`,
     "",
-    "Token comparisons report **vs whole catalog** (all indexed files) and **vs answer files** (reading the full ground-truth files holding the answer).",
+    "Token comparisons report **vs whole catalog** (all indexed files) and **vs answer files** (reading the full ground-truth files holding the answer). Failed or errored calls are excluded from all token savings and totals and shown as `n/a`.",
     "",
     "## Summary Matrix",
     "",
-    "| Repository (Commit) | Language | Indexed Files | Raw Catalog Tokens | Recall | Mean Cold / Warm | Vs Whole Catalog | Vs Answer Files | Largest File Outline / Slice (vs Full File) |",
-    "| --- | --- | ---: | ---: | ---: | ---: | --- | --- | --- |",
+    "| Repository (Commit) | Language | Indexed Files | Raw Catalog Tokens | Recall (Full / Partial / Fail) | Mean Cold / Warm | Vs Whole Catalog (Passing Only) | Vs Answer Files (Passing Only) | Largest File Outline / Slice (vs Full File) |",
+    "| --- | --- | ---: | ---: | --- | ---: | --- | --- | --- |",
     ...rows,
     "",
-    `Token overhead summary: ${moreThanAnswer.length}/${allCases.length} case(s) used more tokens than reading the full answer files; ${moreThanCatalog.length}/${allCases.length} used more tokens than the whole catalog.`,
+    `Case recall summary: ${passingCases.length}/${allCases.length} passed (${fullTotal} full match, ${partialTotal} partial match, ${failTotal} failed).`,
+    `Token overhead summary (passing cases only; ${failTotal} failed/errored excluded as n/a): ${moreThanAnswer.length}/${passingCases.length} passing case(s) used more tokens than reading the full answer files; ${moreThanCatalog.length}/${passingCases.length} used more tokens than the whole catalog.`,
     "",
     "## Observed Real-World Gaps & Failures",
     "",
-    ...(gaps.length ? gaps : ["- All curated target probes passed (check per-repo details for partial expected-item matches and token overheads)."]),
+    ...(gaps.length ? gaps : ["- All curated target probes passed cleanly."]),
     "",
     "## Per-Repo Details",
     "",
-    ...reports.flatMap(r => [
-      `### ${r.name} (\`${r.id}\` @ \`${(r.commit ?? "").slice(0, 12)}\`)`,
-      `- Largest file: \`${r.largestFile.path}\` (${r.largestFile.totalLines} lines, ${r.largestFile.fullFileTokens.toLocaleString("en-US")} tok) → outline ${r.largestFile.outlineSymbols} symbols (${formatTokenComparison(r.largestFile.outlineTokens, r.largestFile.fullFileTokens, "full file")}, ${r.largestFile.outlineMs}ms), slice (${formatTokenComparison(r.largestFile.sliceTokens, r.largestFile.fullFileTokens, "full file")}, ${r.largestFile.sliceMs}ms)`,
-      ...r.cases.map(c => {
-        const matchSummary = `matched=[${c.matchedExpected.join(", ") || "none"}]${c.missedExpected.length ? `, missed=[${c.missedExpected.join(", ")}]` : ""}`;
-        const gotSummary = `got=[${c.gotSymbols.join(", ")}]`;
-        const ansNote = `answerFiles=[${c.answerFiles.join(", ")}]`;
-        return `- [${c.passed ? "PASS" : "FAIL"}] \`${c.id}\`: ${c.coldMs}ms cold / ${c.warmMs}ms warm | ${formatTokenComparison(c.outTok, c.catalogTokens, "whole catalog")} | ${formatTokenComparison(c.outTok, c.answerFilesTokens, "answer files")} | ${ansNote} | ${matchSummary} | ${gotSummary}${c.reason ? ` — **${c.reason}**` : ""}`;
-      }),
-      "",
-    ]),
+    ...reports.flatMap(r => {
+      const lfOutline = formatLargestMetric(r.largestFile.outlineTokens, r.largestFile.fullFileTokens, r.largestFile.outlineSavedPct, r.largestFile.outlineSkippedReason);
+      const lfSlice = formatLargestMetric(r.largestFile.sliceTokens, r.largestFile.fullFileTokens, r.largestFile.sliceSavedPct);
+      return [
+        `### ${r.name} (\`${r.id}\` @ \`${(r.commit ?? "").slice(0, 12)}\`)`,
+        `- Largest file: \`${r.largestFile.path}\` (${r.largestFile.totalLines} lines, ${r.largestFile.fullFileTokens.toLocaleString("en-US")} tok) → outline: ${r.largestFile.outlineSymbols} symbols (${lfOutline}, ${r.largestFile.outlineMs}ms), slice: ${lfSlice}${r.largestFile.sliceMs !== null ? ` (${r.largestFile.sliceMs}ms)` : ""}`,
+        ...r.cases.map(c => {
+          const st = classifyStatus(c);
+          const tag = st === "full" ? "PASS (full)" : st === "partial" ? "PASS (partial)" : "FAIL";
+          const tokenText = c.passed && c.catalogSavedPct !== null && c.answerSavedPct !== null
+            ? `${formatTokenComparison(c.outTok, c.catalogTokens, "whole catalog")} | ${formatTokenComparison(c.outTok, c.answerFilesTokens, "answer files")}`
+            : "token savings: n/a (failed/errored — excluded from totals)";
+          const matchSummary = `matched=[${c.matchedExpected.join(", ") || "none"}]${c.missedExpected.length ? `, missed=[${c.missedExpected.join(", ")}]` : ""}`;
+          const gotSummary = `got=[${c.gotSymbols.join(", ")}]`;
+          const ansNote = `answerFiles=[${c.answerFiles.join(", ")}]`;
+          return `- [${tag}] \`${c.id}\`: ${c.coldMs}ms cold / ${c.warmMs}ms warm | ${tokenText} | ${ansNote} | ${matchSummary} | ${gotSummary}${c.reason ? ` — **${c.reason}**` : ""}`;
+        }),
+        "",
+      ];
+    }),
   ].join("\n");
 
   if (writeFiles) {

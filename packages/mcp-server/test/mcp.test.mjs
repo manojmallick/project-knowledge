@@ -458,35 +458,61 @@ test("Step 2 A: external benchmark pins commits, ignores reports/, compares vs c
     indexedFiles: 10,
     catalogTokens: 10000,
     casesPassed: 1,
-    casesTotal: 1,
-    cases: [{
-      id: "DEMO-1",
-      passed: true,
-      coldMs: 1.2,
-      warmMs: 0.4,
-      outTok: 1200,
-      catalogTokens: 10000,
-      catalogSavedPct: 88.0,
-      answerFiles: ["src/a.ts"],
-      answerFilesTokens: 1000,
-      answerSavedPct: -20.0,
-      matchedExpected: ["symbol:Alpha"],
-      missedExpected: ["symbol:Beta"],
-      gotSymbols: ["Alpha"],
-      gotPaths: ["src/a.ts"],
-      reason: "",
-    }],
+    casesFull: 0,
+    casesPartial: 1,
+    casesFailed: 1,
+    casesTotal: 2,
+    cases: [
+      {
+        id: "DEMO-1",
+        passed: true,
+        matchStatus: "partial",
+        coldMs: 1.2,
+        warmMs: 0.4,
+        outTok: 1200,
+        catalogTokens: 10000,
+        catalogSavedPct: 88.0,
+        answerFiles: ["src/a.ts"],
+        answerFilesTokens: 1000,
+        answerSavedPct: -20.0,
+        matchedExpected: ["symbol:Alpha"],
+        missedExpected: ["symbol:Beta"],
+        gotSymbols: ["Alpha"],
+        gotPaths: ["src/a.ts"],
+        reason: "",
+      },
+      {
+        id: "DEMO-FAIL",
+        passed: false,
+        matchStatus: "fail",
+        coldMs: 1.0,
+        warmMs: 0.5,
+        outTok: 132,
+        catalogTokens: 100000,
+        catalogSavedPct: null,
+        answerFiles: ["src/huge.ts"],
+        answerFilesTokens: 50000,
+        answerSavedPct: null,
+        matchedExpected: [],
+        missedExpected: ["symbol:HugeSym"],
+        gotSymbols: [],
+        gotPaths: [],
+        reason: "expected one of symbols [HugeSym], got [none]",
+      },
+    ],
     largestFile: {
-      path: "src/a.ts",
-      totalLines: 100,
-      fullFileTokens: 1000,
+      path: "src/huge.ts",
+      totalLines: 0,
+      fullFileTokens: 50000,
       outlineMs: 1.0,
-      outlineSymbols: 3,
-      outlineTokens: 120,
-      outlineSavedPct: 88.0,
-      sliceMs: 0.5,
-      sliceTokens: 80,
-      sliceSavedPct: 92.0,
+      outlineSymbols: 0,
+      outlineError: true,
+      outlineSkippedReason: "File exceeds 256 KiB limit: src/huge.ts",
+      outlineTokens: 12,
+      outlineSavedPct: null,
+      sliceMs: null,
+      sliceTokens: 0,
+      sliceSavedPct: null,
     },
   }], { writeFiles: false });
 
@@ -496,6 +522,44 @@ test("Step 2 A: external benchmark pins commits, ignores reports/, compares vs c
   assert.match(md, /vs answer files/i);
   assert.match(md, /uses 20\.0% more/);
   assert.match(md, /saves 88\.0%/);
+  assert.match(md, /PASS \(partial\)/);
+  assert.match(md, /\bn\/a\b/);
+  assert.doesNotMatch(md, /100\.0% vs full file/);
+  assert.doesNotMatch(md, /99\.9% vs whole catalog/);
   assert.match(md, /matched=\[symbol:Alpha\]/);
   assert.match(md, /missed=\[symbol:Beta\]/);
+  assert.match(md, /0 full \/ 1 partial \/ 1 fail/);
+});
+
+test("Before Part B #2: get_project_context reports skipped catalogued files (over 256 KiB / missing) with reason", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mcp-skipped-"));
+  try {
+    mkdirSync(join(dir, "src"), { recursive: true });
+    writeFileSync(join(dir, "PROJECT.md"), "---\nschema: \"project-records/v1\"\nkind: \"project\"\nid: \"skipped\"\n---\n# Skipped\n");
+    writeFileSync(join(dir, "src/small.ts"), "export function helloWorld() { return 'ok'; }\n");
+    writeFileSync(join(dir, "src/huge.py"), "def oversizedTarget():\n    pass\n# " + "a".repeat(270 * 1024) + "\n");
+    writeFileSync(join(dir, "knowledge-project.json"), JSON.stringify({
+      schema: "knowledge-project/v1",
+      projectId: "skipped",
+      codeFiles: ["src/small.ts", "src/huge.py", "src/missing.ts"],
+    }));
+
+    const responses = await runMcpSession(dir, [
+      { name: "get_project_context", arguments: { query: "Where is oversizedTarget or helloWorld?" } },
+      { name: "get_project_context", arguments: { query: "Where is oversizedTarget or helloWorld?" } },
+    ]);
+
+    for (const idx of [2, 3]) {
+      const ctx = JSON.parse(responses[idx].result.content[0].text);
+      assert.ok(ctx.code.some(c => c.symbol === "helloWorld"), "small.ts should still work");
+      assert.ok(Array.isArray(ctx.skippedFiles), "skippedFiles array must be present");
+      const huge = ctx.skippedFiles.find(s => s.path === "src/huge.py");
+      const missing = ctx.skippedFiles.find(s => s.path === "src/missing.ts");
+      assert.ok(huge && /256 KiB/i.test(huge.reason), `Expected 256 KiB skip reason, got ${JSON.stringify(ctx.skippedFiles)}`);
+      assert.ok(missing && /missing/i.test(missing.reason), `Expected missing reason, got ${JSON.stringify(ctx.skippedFiles)}`);
+      assert.ok(!missing.reason.includes(dir), "Skip reason must not expose host temp directory path");
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
