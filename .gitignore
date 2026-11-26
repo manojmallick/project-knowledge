@@ -42,4 +42,5 @@ pnpm-debug.log*
 # Local caches & generated outputs
 .context/
 coverage/
+reports/
 packages/mcp-server/bench/latest-results.json

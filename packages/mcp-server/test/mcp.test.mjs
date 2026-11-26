@@ -184,12 +184,17 @@ test("Stage 2 #1: missing catalogued file deleted mid-session does not crash", a
     const send = obj => child.stdin.write(JSON.stringify(obj) + "\n");
     const lines = [];
     const waitReply = id => new Promise((res, rej) => {
+      let timer;
       const check = () => {
         const hit = lines.find(l => l.id === id);
-        if (hit) return res(hit);
-        setTimeout(check, 10);
+        if (hit) {
+          clearTimeout(timer);
+          return res(hit);
+        }
+        setTimeout(check, 10).unref();
       };
-      setTimeout(() => rej(new Error(`timeout ${id}`)), 5000);
+      timer = setTimeout(() => rej(new Error(`timeout ${id}`)), 5000);
+      timer.unref();
       check();
     });
     let buf = "";
@@ -413,4 +418,257 @@ test("v0.1.1 #5 & #6: bench output never uses '--%' and docs/index.html pins mar
   assert.match(html, /integrity="sha384-[A-Za-z0-9+/=]{64}"/);
   assert.match(html, /crossorigin="anonymous"/);
   assert.match(html, /DOMPurify\.sanitize\(/);
+});
+
+test("Step 2 A: external benchmark pins commits, ignores reports/, compares vs catalog & answerFiles, and prints saves/uses more + matched items", async () => {
+  const gitignore = readFileSync(resolve("../../.gitignore"), "utf8");
+  assert.match(gitignore, /^reports\/$/m, ".gitignore must ignore reports/");
+
+  const extRepos = JSON.parse(readFileSync(resolve("bench/external-repos.json"), "utf8")).repos;
+  assert.ok(extRepos.length >= 7);
+  for (const r of extRepos) {
+    assert.match(r.commit ?? "", /^[0-9a-f]{40}$/i, `${r.id} must pin a 40-hex commit SHA`);
+    for (const c of r.cases) {
+      assert.ok(Array.isArray(c.answerFiles) && c.answerFiles.length > 0, `${r.id}/${c.id} must list answerFiles`);
+    }
+  }
+
+  const ext = await import("../bench/external.mjs");
+  assert.equal(typeof ext.formatTokenComparison, "function");
+  assert.equal(typeof ext.evaluateCaseExpectations, "function");
+  assert.equal(typeof ext.validateRepoPinConfig, "function");
+  assert.equal(typeof ext.writeCombinedReport, "function");
+
+  assert.throws(() => ext.validateRepoPinConfig({ id: "bad", url: "https://example.com/repo.git" }), /commit/i);
+  assert.throws(() => ext.validateRepoPinConfig({ id: "bad", url: "https://example.com/repo.git", commit: "main" }), /40-character/i);
+
+  assert.equal(ext.formatTokenComparison(400, 50000, "whole catalog"), "400/50,000 tok (saves 99.2% vs whole catalog)");
+  assert.equal(ext.formatTokenComparison(1200, 1000, "answer files"), "1,200/1,000 tok (uses 20.0% more vs answer files)");
+
+  const evalRes = ext.evaluateCaseExpectations(
+    { id: "C1", expectAnySymbol: ["Alpha", "Beta"], expectAnyPathSubstring: ["src/alpha", "src/missing"] },
+    { code: [{ symbol: "Alpha", path: "src/alpha.ts" }], outlines: [] },
+  );
+  assert.equal(evalRes.passed, true);
+  assert.deepEqual(evalRes.matchedExpected, ["symbol:Alpha", "path:src/alpha"]);
+  assert.deepEqual(evalRes.missedExpected, ["symbol:Beta", "path:src/missing"]);
+
+  const md = ext.writeCombinedReport([{
+    schema: "external-bench/v1",
+    generatedAt: "2026-11-26T00:00:00Z",
+    id: "demo",
+    name: "owner/demo",
+    commit: "0123456789abcdef0123456789abcdef01234567",
+    language: "TypeScript",
+    indexedFiles: 10,
+    catalogTokens: 10000,
+    casesPassed: 1,
+    casesFull: 0,
+    casesPartial: 1,
+    casesFailed: 1,
+    casesTotal: 2,
+    cases: [
+      {
+        id: "DEMO-1",
+        passed: true,
+        matchStatus: "partial",
+        coldMs: 1.2,
+        warmMs: 0.4,
+        outTok: 1200,
+        catalogTokens: 10000,
+        catalogSavedPct: 88.0,
+        answerFiles: ["src/a.ts"],
+        answerFilesTokens: 1000,
+        answerSavedPct: -20.0,
+        matchedExpected: ["symbol:Alpha"],
+        missedExpected: ["symbol:Beta"],
+        gotSymbols: ["Alpha"],
+        gotPaths: ["src/a.ts"],
+        reason: "",
+      },
+      {
+        id: "DEMO-FAIL",
+        passed: false,
+        matchStatus: "fail",
+        coldMs: 1.0,
+        warmMs: 0.5,
+        outTok: 132,
+        catalogTokens: 100000,
+        catalogSavedPct: null,
+        answerFiles: ["src/huge.ts"],
+        answerFilesTokens: 50000,
+        answerSavedPct: null,
+        matchedExpected: [],
+        missedExpected: ["symbol:HugeSym"],
+        gotSymbols: [],
+        gotPaths: [],
+        reason: "expected one of symbols [HugeSym], got [none]",
+      },
+    ],
+    largestFile: {
+      path: "src/huge.ts",
+      totalLines: 0,
+      fullFileTokens: 50000,
+      outlineMs: 1.0,
+      outlineSymbols: 0,
+      outlineError: true,
+      outlineSkippedReason: "File exceeds 256 KiB limit: src/huge.ts",
+      outlineTokens: 12,
+      outlineSavedPct: null,
+      sliceMs: null,
+      sliceTokens: 0,
+      sliceSavedPct: null,
+    },
+  }], { writeFiles: false });
+
+  assert.ok(!/--\d|-\d+(?:\.\d+)?%/.test(md), "Report must not contain '--%' or '-X%' percentages");
+  assert.match(md, /0123456789ab/);
+  assert.match(md, /vs whole catalog/i);
+  assert.match(md, /vs answer files/i);
+  assert.match(md, /uses 20\.0% more/);
+  assert.match(md, /saves 88\.0%/);
+  assert.match(md, /PASS \(partial\)/);
+  assert.match(md, /\bn\/a\b/);
+  assert.doesNotMatch(md, /100\.0% vs full file/);
+  assert.doesNotMatch(md, /99\.9% vs whole catalog/);
+  assert.match(md, /matched=\[symbol:Alpha\]/);
+  assert.match(md, /missed=\[symbol:Beta\]/);
+  assert.match(md, /0 full \/ 1 partial \/ 1 fail/);
+});
+
+test("Before Part B #2: get_project_context reports skipped catalogued files (over 256 KiB / missing) with reason", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mcp-skipped-"));
+  try {
+    mkdirSync(join(dir, "src"), { recursive: true });
+    writeFileSync(join(dir, "PROJECT.md"), "---\nschema: \"project-records/v1\"\nkind: \"project\"\nid: \"skipped\"\n---\n# Skipped\n");
+    writeFileSync(join(dir, "src/small.ts"), "export function helloWorld() { return 'ok'; }\n");
+    writeFileSync(join(dir, "src/huge.py"), "def oversizedTarget():\n    pass\n# " + "a".repeat(270 * 1024) + "\n");
+    writeFileSync(join(dir, "knowledge-project.json"), JSON.stringify({
+      schema: "knowledge-project/v1",
+      projectId: "skipped",
+      codeFiles: ["src/small.ts", "src/huge.py", "src/missing.ts"],
+    }));
+
+    const responses = await runMcpSession(dir, [
+      { name: "get_project_context", arguments: { query: "Where is oversizedTarget or helloWorld?" } },
+      { name: "get_project_context", arguments: { query: "Where is oversizedTarget or helloWorld?" } },
+    ]);
+
+    for (const idx of [2, 3]) {
+      const ctx = JSON.parse(responses[idx].result.content[0].text);
+      assert.ok(ctx.code.some(c => c.symbol === "helloWorld"), "small.ts should still work");
+      assert.ok(Array.isArray(ctx.skippedFiles), "skippedFiles array must be present");
+      const huge = ctx.skippedFiles.find(s => s.path === "src/huge.py");
+      const missing = ctx.skippedFiles.find(s => s.path === "src/missing.ts");
+      assert.ok(huge && /256 KiB/i.test(huge.reason), `Expected 256 KiB skip reason, got ${JSON.stringify(ctx.skippedFiles)}`);
+      assert.ok(missing && /missing/i.test(missing.reason), `Expected missing reason, got ${JSON.stringify(ctx.skippedFiles)}`);
+      assert.ok(!missing.reason.includes(dir), "Skip reason must not expose host temp directory path");
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Before Part B #1: skippedFiles caps at first 10 with total count and respects response budget", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mcp-skip-cap-"));
+  try {
+    mkdirSync(join(dir, "src"), { recursive: true });
+    writeFileSync(join(dir, "PROJECT.md"), "---\nschema: \"project-records/v1\"\nkind: \"project\"\nid: \"skip-cap\"\n---\n# SkipCap\n");
+    writeFileSync(join(dir, "src/ok.ts"), "export function okFn() { return 1; }\n");
+    const missingPaths = Array.from({ length: 15 }, (_, i) => `src/missing_${String(i + 1).padStart(2, "0")}.ts`);
+    writeFileSync(join(dir, "knowledge-project.json"), JSON.stringify({
+      schema: "knowledge-project/v1",
+      projectId: "skip-cap",
+      codeFiles: ["src/ok.ts", ...missingPaths],
+    }));
+
+    const responses = await runMcpSession(dir, [
+      { name: "get_project_context", arguments: { query: "Where is okFn?" } },
+      { name: "get_project_context", arguments: { query: "Where is okFn?", budget: 120 } },
+    ]);
+
+    const fullCtx = JSON.parse(responses[2].result.content[0].text);
+    assert.equal(fullCtx.skippedFilesCount, 15, "skippedFilesCount must report total skipped count");
+    assert.equal(fullCtx.skippedFiles.length, 10, "skippedFiles must cap at first 10 items");
+    assert.equal(fullCtx.skippedFiles[0].path, "src/missing_01.ts");
+    assert.equal(fullCtx.skippedFiles[9].path, "src/missing_10.ts");
+    assert.ok(fullCtx.omitted.some(o => o.includes("skipped_files")), `Expected omitted note for capped skippedFiles, got ${JSON.stringify(fullCtx.omitted)}`);
+
+    const tightCtx = JSON.parse(responses[3].result.content[0].text);
+    assert.equal(tightCtx.skippedFilesCount, 15, "tight budget must still report total skippedFilesCount");
+    assert.ok(tightCtx.skippedFiles.length < 10, `tight budget (120 tok) must trim skippedFiles below 10, got ${tightCtx.skippedFiles.length}`);
+    assert.ok(JSON.stringify(tightCtx.skippedFiles).length <= 300, "tight budget skippedFiles JSON must stay bounded");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Before Part B #2b: code & catalog cache invalidates when a catalogued file changes, appears, or disappears", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mcp-live-cache-"));
+  let child;
+  try {
+    mkdirSync(join(dir, "src"), { recursive: true });
+    writeFileSync(join(dir, "PROJECT.md"), "---\nschema: \"project-records/v1\"\nkind: \"project\"\nid: \"live-cache\"\n---\n# LiveCache\n");
+    writeFileSync(join(dir, "src/a.ts"), "export function alphaOne() { return 1; }\n");
+    writeFileSync(join(dir, "knowledge-project.json"), JSON.stringify({
+      schema: "knowledge-project/v1",
+      projectId: "live-cache",
+      codeFiles: ["src/a.ts", "src/b.ts"],
+    }));
+
+    child = spawn("node", [SERVER_DIST, "--project", dir], { stdio: ["pipe", "pipe", "pipe"] });
+    const send = obj => child.stdin.write(JSON.stringify(obj) + "\n");
+    const lines = [];
+    const waitReply = id => new Promise((res, rej) => {
+      let timer;
+      const check = () => {
+        const hit = lines.find(l => l.id === id);
+        if (hit) {
+          clearTimeout(timer);
+          return res(hit);
+        }
+        setTimeout(check, 10).unref();
+      };
+      timer = setTimeout(() => rej(new Error(`timeout ${id}`)), 5000);
+      timer.unref();
+      check();
+    });
+    let buf = "";
+    child.stdout.on("data", d => {
+      buf += d.toString();
+      const parts = buf.split("\n");
+      buf = parts.pop() ?? "";
+      for (const p of parts) if (p.trim()) lines.push(JSON.parse(p));
+    });
+
+    send({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "t", version: "1" } } });
+    await waitReply(1);
+    send({ jsonrpc: "2.0", method: "notifications/initialized" });
+
+    // 1. Initial: src/a.ts has alphaOne, src/b.ts is missing -> skippedFiles
+    send({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "get_project_context", arguments: { query: "Where is alphaOne?" } } });
+    const ctx1 = JSON.parse((await waitReply(2)).result.content[0].text);
+    assert.ok(ctx1.code.some(c => c.symbol === "alphaOne"));
+    assert.ok(ctx1.skippedFiles?.some(s => s.path === "src/b.ts"));
+
+    // 2. Immediately modify src/a.ts (same-second edit) and create src/b.ts (without touching knowledge-project.json)
+    writeFileSync(join(dir, "src/a.ts"), "export function alphaOne() { return 1; }\nexport function alphaTwo() { return 2; }\n");
+    writeFileSync(join(dir, "src/b.ts"), "export function betaAppear() { return 99; }\n");
+
+    send({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "get_project_context", arguments: { query: "Where is alphaTwo and betaAppear?" } } });
+    const ctx2 = JSON.parse((await waitReply(3)).result.content[0].text);
+    assert.ok(ctx2.code.some(c => c.symbol === "alphaTwo"), `Expected changed file symbol alphaTwo, got ${JSON.stringify(ctx2.code.map(c => c.symbol))}`);
+    assert.ok(ctx2.code.some(c => c.symbol === "betaAppear"), `Expected newly appeared file symbol betaAppear, got ${JSON.stringify(ctx2.code.map(c => c.symbol))}`);
+    assert.equal(ctx2.skippedFiles, undefined, `Expected no skippedFiles once src/b.ts appeared, got ${JSON.stringify(ctx2.skippedFiles)}`);
+
+    // 3. Delete src/b.ts without touching knowledge-project.json
+    unlinkSync(join(dir, "src/b.ts"));
+    send({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "get_project_context", arguments: { query: "Where is betaAppear?" } } });
+    const ctx3 = JSON.parse((await waitReply(4)).result.content[0].text);
+    assert.ok(!ctx3.code.some(c => c.symbol === "betaAppear"), "Disappeared src/b.ts must not return betaAppear");
+    assert.ok(ctx3.skippedFiles?.some(s => s.path === "src/b.ts"), "Disappeared src/b.ts must be reported in skippedFiles");
+  } finally {
+    try { child?.stdin.end(); child?.kill(); } catch {}
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

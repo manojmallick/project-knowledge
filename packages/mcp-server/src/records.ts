@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, posix, resolve, sep } from "node:path";
-import { getFileAst, queryCandidateFiles, sha256, tokenizeText, type SymbolEntry } from "./ast.js";
+import { getFileAst, lookupExactSymbolFiles, queryCandidateFiles, sha256, tokenizeText, type SymbolEntry } from "./ast.js";
 
 export interface RecordDoc {
   path: string;
@@ -407,23 +407,114 @@ export interface SessionSeen {
   code: Map<string, string>;
 }
 
-const resolvedCatalogCache = new Map<string, { mtimeMs: number; files: { rel: string; abs: string }[] }>();
+export interface SkippedCatalogFile {
+  path: string;
+  reason: string;
+}
 
-function getVerifiedCodeFiles(realRoot: string, catalogPath: string, codeFiles: string[]): { rel: string; abs: string }[] {
+const MAX_SKIPPED_FILES = 10;
+const MAX_SKIPPED_CHARS = 1600;
+
+function formatCatalogSkipReason(relPath: string, err: unknown): string {
+  const code = (err as NodeJS.ErrnoException | undefined)?.code;
+  if (code === "ENOENT") return `Missing catalogued file: ${relPath}`;
+  if (code === "EACCES" || code === "EPERM") return `Unreadable catalogued file: ${relPath}`;
+  if (err instanceof Error && /^(?:Unsafe relative path|Path escapes project root|Symlink not supported|Not a file|File exceeds 256 KiB limit): /.test(err.message)) {
+    return err.message;
+  }
+  return `Skipped catalogued file (${code ?? "error"}): ${relPath}`;
+}
+
+interface PreparedCatalogEntry {
+  rel: string;
+  abs: string;
+  dirAbs: string;
+  staticError?: string;
+}
+
+const preparedCatalogCache = new Map<string, { mtimeMs: number; size: number; uniqueDirs: string[]; entries: PreparedCatalogEntry[]; rawCatalog: { projectId?: string; codeFiles?: string[]; records?: { path: string; topics?: string[] }[]; evidenceFiles?: string[] } }>();
+
+function prepareCatalogEntry(realRoot: string, relPath: string, dirSet: Set<string>): PreparedCatalogEntry {
+  const parts = relPath.split("/");
+  if (
+    !relPath ||
+    relPath.length > 240 ||
+    isAbsolute(relPath) ||
+    relPath.includes("\\") ||
+    parts.some(p => !p || p === "." || p === ".." || [".git", "node_modules"].includes(p) || p.startsWith(".env"))
+  ) {
+    return { rel: relPath, abs: "", dirAbs: "", staticError: `Unsafe relative path: ${relPath}` };
+  }
+  const abs = resolve(realRoot, relPath);
+  if (!abs.startsWith(realRoot + sep)) {
+    return { rel: relPath, abs: "", dirAbs: "", staticError: `Path escapes project root: ${relPath}` };
+  }
+  let curr = realRoot;
+  let lastDir = realRoot;
+  for (let i = 0; i < parts.length - 1; i++) {
+    curr = resolve(curr, parts[i]);
+    dirSet.add(curr);
+    lastDir = curr;
+  }
+  return { rel: relPath, abs, dirAbs: lastDir };
+}
+
+function getPreparedCatalog(realRoot: string, catalogPath: string) {
   const st = statSync(catalogPath);
-  const cached = resolvedCatalogCache.get(realRoot);
-  if (cached && cached.mtimeMs === st.mtimeMs) return cached.files;
+  const cached = preparedCatalogCache.get(realRoot);
+  if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+    return cached;
+  }
+  const rawCatalog = JSON.parse(readFileSync(catalogPath, "utf8")) as {
+    projectId?: string;
+    codeFiles?: string[];
+    records?: { path: string; topics?: string[] }[];
+    evidenceFiles?: string[];
+  };
+  const dirSet = new Set<string>();
+  const entries = (rawCatalog.codeFiles ?? []).map(rel => prepareCatalogEntry(realRoot, rel, dirSet));
+  const prepared = { mtimeMs: st.mtimeMs, size: st.size, uniqueDirs: [...dirSet], entries, rawCatalog };
+  preparedCatalogCache.set(realRoot, prepared);
+  return prepared;
+}
 
-  const files: { rel: string; abs: string }[] = [];
-  for (const rel of codeFiles) {
+function getVerifiedCodeFiles(
+  prepared: { uniqueDirs: string[]; entries: PreparedCatalogEntry[] },
+): {
+  files: { rel: string; abs: string; mtimeMs: number; ctimeMs: number; size: number }[];
+  skipped: SkippedCatalogFile[];
+} {
+  const symlinkDirs = new Set<string>();
+  for (const d of prepared.uniqueDirs) {
     try {
-      files.push({ rel, abs: safeLocalFile(realRoot, rel) });
+      if (lstatSync(d).isSymbolicLink()) symlinkDirs.add(d);
     } catch {
-      continue;
+      // Missing directories will surface as ENOENT on entry.abs below.
     }
   }
-  resolvedCatalogCache.set(realRoot, { mtimeMs: st.mtimeMs, files });
-  return files;
+  const symlinkDirArr = symlinkDirs.size > 0 ? [...symlinkDirs] : null;
+  const files: { rel: string; abs: string; mtimeMs: number; ctimeMs: number; size: number }[] = [];
+  const skipped: SkippedCatalogFile[] = [];
+
+  for (const entry of prepared.entries) {
+    if (entry.staticError) {
+      skipped.push({ path: entry.rel, reason: entry.staticError });
+      continue;
+    }
+    try {
+      if (symlinkDirArr && (symlinkDirs.has(entry.dirAbs) || symlinkDirArr.some(sd => entry.abs.startsWith(sd + sep)))) {
+        throw new Error(`Symlink not supported: ${entry.rel}`);
+      }
+      const st = lstatSync(entry.abs);
+      if (st.isSymbolicLink()) throw new Error(`Symlink not supported: ${entry.rel}`);
+      if (!st.isFile()) throw new Error(`Not a file: ${entry.rel}`);
+      if (st.size > MAX_FILE_BYTES) throw new Error(`File exceeds 256 KiB limit: ${entry.rel}`);
+      files.push({ rel: entry.rel, abs: entry.abs, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, size: st.size });
+    } catch (err) {
+      skipped.push({ path: entry.rel, reason: formatCatalogSkipReason(entry.rel, err) });
+    }
+  }
+  return { files, skipped };
 }
 
 function collectRecordCandidates(realRoot: string): string[] {
@@ -491,12 +582,8 @@ export async function buildProjectContext(
 ) {
   const realRoot = realpathSync(root);
   const catalogPath = safeLocalFile(realRoot, "knowledge-project.json");
-  const catalog = JSON.parse(readFileSync(catalogPath, "utf8")) as {
-    projectId?: string;
-    codeFiles?: string[];
-    records?: { path: string; topics?: string[] }[];
-    evidenceFiles?: string[];
-  };
+  const preparedCatalog = getPreparedCatalog(realRoot, catalogPath);
+  const catalog = preparedCatalog.rawCatalog;
 
   const dirty = gitDirtyFiles(realRoot);
   const task = classifyTask(query);
@@ -560,25 +647,37 @@ export async function buildProjectContext(
   const codeFiles = catalog.codeFiles ?? [];
   const symbolCandidates: { file: string; entry: SymbolEntry; score: number; abs: string }[] = [];
   const runCodeSearch = task === "behavior" || task === "maintenance" || qTokens.size >= 2;
-  const resolvedFiles = runCodeSearch ? getVerifiedCodeFiles(realRoot, catalogPath, codeFiles) : [];
+  const verifiedCatalog = getVerifiedCodeFiles(preparedCatalog);
+  const resolvedFiles = runCodeSearch ? verifiedCatalog.files : [];
+  const skippedByPath = new Map<string, string>(verifiedCatalog.skipped.map(s => [s.path, s.reason]));
 
   if (runCodeSearch) {
-    const candidates = await queryCandidateFiles(realRoot, resolvedFiles, qTokens, query);
+    const queryWords = new Set(query.toLowerCase().match(/[a-z0-9_]+/g) ?? []);
+    const qTokArr = [...qTokens];
+    const { candidates, skipped: runtimeSkipped } = await queryCandidateFiles(realRoot, resolvedFiles, qTokens, query);
+    for (const s of runtimeSkipped) skippedByPath.set(s.path, s.reason);
     for (const { rel, abs, ast } of candidates) {
-      const pathTokens = tokenize(rel);
+      const pathTokenSet = ast.pathTokenSet;
       for (const sym of ast.symbols) {
         const symLower = sym.symbol.toLowerCase();
-        const escaped = sym.symbol.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
         const allowExact = sym.symbol.length >= 3 || (sym.symbol.length === 2 && !SHORT_STOPWORDS.has(symLower));
-        const exactMatch =
-          allowExact &&
-          new RegExp(`(?<![a-zA-Z0-9_])${escaped}(?![a-zA-Z0-9_])`, "i").test(query);
+        let exactMatch = false;
+        if (allowExact) {
+          if (queryWords.has(symLower)) {
+            exactMatch = true;
+          } else if (symLower.includes(".")) {
+            const escaped = sym.symbol.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+            exactMatch = new RegExp(`(?<![a-zA-Z0-9_])${escaped}(?![a-zA-Z0-9_])`, "i").test(query);
+          }
+        }
         if (sym.parent && !exactMatch) continue; // Nested methods surface unless explicitly queried
-        const symTokens = tokenize(sym.symbol);
-        const exact = exactMatch ? 10 : 0;
-        const overlap = [...qTokens].filter(t => symTokens.has(t) || pathTokens.has(t)).length;
-        const score = exact + overlap;
-        if (score >= 2 || exact > 0) {
+        const symTokenList = sym.tokens ?? tokenizeText(sym.symbol);
+        let overlap = 0;
+        for (const t of qTokArr) {
+          if (pathTokenSet.has(t) || symTokenList.includes(t)) overlap++;
+        }
+        const score = (exactMatch ? 10 : 0) + overlap;
+        if (score >= 2 || exactMatch) {
           symbolCandidates.push({ file: rel, entry: sym, score, abs });
         }
       }
@@ -693,11 +792,7 @@ export async function buildProjectContext(
     }
   }
   if (neededCallees.size > 0 && codeBlocks.length < maxSymbols) {
-    const calleeFiles = new Set<string>();
-    for (const c of neededCallees) {
-      const matches = await queryCandidateFiles(realRoot, resolvedFiles, new Set(), c);
-      for (const m of matches) calleeFiles.add(m.rel);
-    }
+    const calleeFiles = lookupExactSymbolFiles(realRoot, neededCallees);
     for (const rel of calleeFiles) {
       if (codeBlocks.length >= maxSymbols || neededCallees.size === 0) break;
       let abs: string;
@@ -799,7 +894,11 @@ export async function buildProjectContext(
     return b;
   });
 
-  return {
+  const allSkipped: SkippedCatalogFile[] = [...skippedByPath.entries()]
+    .map(([path, reason]) => ({ path, reason }))
+    .sort((a, b) => a.path.localeCompare(b.path));
+
+  const basePayload = {
     schema: "knowledge-mcp-context/v1",
     projectId: catalog.projectId ?? posix.basename(realRoot),
     task,
@@ -809,6 +908,30 @@ export async function buildProjectContext(
     code: formattedCode,
     ...(outlines.length ? { outlines } : {}),
     ...(evidenceAlerts.length ? { evidenceAlerts } : {}),
+    ...(allSkipped.length ? { skippedFilesCount: allSkipped.length } : {}),
+    omitted,
+  };
+
+  let skippedFiles: SkippedCatalogFile[] = [];
+  if (allSkipped.length > 0) {
+    const reserveOmitted = allSkipped.length > MAX_SKIPPED_FILES ? 48 : 0;
+    const baseChars = JSON.stringify(basePayload, null, 2).length + reserveOmitted;
+    const remainingBudgetChars = Math.max(0, maxTotalBudgetChars - baseChars);
+    const charCap = Math.min(MAX_SKIPPED_CHARS, remainingBudgetChars);
+
+    for (const item of allSkipped.slice(0, MAX_SKIPPED_FILES)) {
+      const candidate = [...skippedFiles, item];
+      if (JSON.stringify(candidate).length > charCap) break;
+      skippedFiles = candidate;
+    }
+    if (skippedFiles.length < allSkipped.length) {
+      omitted.push(`skipped_files:showing_${skippedFiles.length}_of_${allSkipped.length}`);
+    }
+  }
+
+  return {
+    ...basePayload,
+    ...(allSkipped.length ? { skippedFiles } : {}),
     omitted,
   };
 }
