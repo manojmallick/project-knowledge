@@ -1,6 +1,6 @@
-# Project Knowledge (`v0.1.0`)
+# Project Knowledge (`v0.1.1`)
 
-> **Early Release Notice (`0.1.0`):** APIs, schemas, and language extractors are early-stage and under active iteration.
+> **Early Release Notice (`0.1.1`):** APIs, schemas, and language extractors are early-stage and under active iteration.
 
 A local MCP server (`pk-mcp`) and portable Markdown record system (`project-records/v1`) that gives coding agents structured project memory, bounded AST code outlines, targeted line-range reads, and SHA-256 `code_refs` drift checks.
 
@@ -77,7 +77,7 @@ See [docs/README.md](docs/README.md) or serve `docs/` locally for the full guide
 
 ---
 
-## Supported Languages & Known Limits (`0.1.0`)
+## Supported Languages & Known Limits (`0.1.1`)
 
 | Languages | Parser | Capabilities & Current Limits |
 | --- | --- | --- |
