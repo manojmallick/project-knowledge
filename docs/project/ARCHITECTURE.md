@@ -3,7 +3,7 @@ schema: "project-records/v1"
 kind: "architecture"
 id: "project-knowledge-architecture"
 updated: "2026-11-25"
-code_refs: [{"path": "packages/mcp-server/src/ast.ts", "verified_hash": "0e03b796bc71"}, {"path": "packages/mcp-server/src/records.ts", "verified_hash": "52d6b19f0cda"}, {"path": "packages/mcp-server/src/index.ts", "verified_hash": "09b3b616833d"}]
+code_refs: [{"path": "packages/mcp-server/src/ast.ts", "verified_hash": "0e03b796bc71"}, {"path": "packages/mcp-server/src/records.ts", "verified_hash": "729081cf5e22"}, {"path": "packages/mcp-server/src/index.ts", "verified_hash": "1a472e7f005a"}]
 ---
 # Architecture
 

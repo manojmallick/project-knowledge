@@ -19,10 +19,11 @@ from pathlib import Path
 
 MAX_FILE_BYTES = 256 * 1024
 HEX_HASH_RE = re.compile(r"^[0-9a-fA-F]{8,}$")
-TOP_KEY_RE = re.compile(r"^([A-Za-z0-9_.-]+)\s*:(.*)$")
+CODE_REFS_KEY_RE = re.compile(r'^(?:code_refs|"code_refs"|\'code_refs\')\s*:')
+TOP_KEY_RE = re.compile(r'^(?:[A-Za-z0-9_.-]+|"[A-Za-z0-9_.-]+"|\'[A-Za-z0-9_.-]+\')\s*:(.*)$')
 BLOCK_ITEM_RE = re.compile(r"^[ \t]*-(?:\s+(.*)|\s*)$")
-BLOCK_ATTR_RE = re.compile(r"^[ \t]+([A-Za-z0-9_.-]+)\s*:\s*(.*)$")
-INLINE_KV_RE = re.compile(r"^([A-Za-z0-9_.-]+)\s*:\s*(.*)$")
+BLOCK_ATTR_RE = re.compile(r'^[ \t]+(?:([A-Za-z0-9_.-]+)|"([A-Za-z0-9_.-]+)"|\'([A-Za-z0-9_.-]+)\')\s*:\s*(.*)$')
+INLINE_KV_RE = re.compile(r'^(?:([A-Za-z0-9_.-]+)|"([A-Za-z0-9_.-]+)"|\'([A-Za-z0-9_.-]+)\')\s*:\s*(.*)$')
 
 
 def sha256_prefix(path: Path, length: int = 12) -> str:
@@ -92,15 +93,43 @@ def _strip_yaml_comment(raw: str) -> str:
     return raw
 
 
+def _extract_frontmatter_lines(text: str):
+    """Return (status, bom, prefix_lines, fm_lines, suffix_text) for YAML frontmatter."""
+    norm = text.replace("\r\n", "\n")
+    bom = ""
+    if norm.startswith("\ufeff"):
+        bom = "\ufeff"
+        norm = norm[1:]
+    all_lines = norm.split("\n")
+    idx = 0
+    while idx < len(all_lines) and not all_lines[idx].strip():
+        idx += 1
+    if idx >= len(all_lines):
+        return ("none", bom, [], [], "")
+    first = all_lines[idx]
+    if re.match(r"^---[ \t]*$", first):
+        close_idx = None
+        for j in range(idx + 1, len(all_lines)):
+            if re.match(r"^---[ \t]*$", all_lines[j]):
+                close_idx = j
+                break
+        if close_idx is None:
+            return ("malformed", bom, all_lines[:idx], [], "")
+        return ("ok", bom, all_lines[:idx], all_lines[idx + 1 : close_idx], "\n".join(all_lines[close_idx:]))
+    if re.match(r"^-{2,}[ \t]*$", first):
+        return ("malformed", bom, all_lines[:idx], [], "")
+    return ("none", bom, [], [], "")
+
+
 def _parse_code_refs_with_span(text: str):
     """Return (kind, items, span) where kind in {'none', 'empty', 'list', 'malformed'}."""
-    norm = text.replace("\r\n", "\n")
-    m = re.match(r"^---\n([\s\S]+?)\n---(?:\n|$)", norm)
-    if not m:
+    status, _bom, _prefix, fm_lines, _suffix = _extract_frontmatter_lines(text)
+    if status == "none":
         return ("none", None, None)
+    if status == "malformed":
+        return ("malformed", None, None)
 
-    fm_lines = m.group(1).split("\n")
-    hits = [idx for idx, line in enumerate(fm_lines) if re.match(r"^code_refs\s*:", line)]
+    hits = [idx for idx, line in enumerate(fm_lines) if CODE_REFS_KEY_RE.match(line)]
     if not hits:
         return ("none", None, None)
     if len(hits) > 1:
@@ -197,13 +226,15 @@ def _parse_code_refs_with_span(text: str):
                 kv = INLINE_KV_RE.match(body)
                 if not kv:
                     return ("malformed", None, None)
-                current = {kv.group(1): _unquote(kv.group(2))}
+                k = kv.group(1) or kv.group(2) or kv.group(3)
+                current = {k: _unquote(kv.group(4))}
             continue
 
         attr_m = BLOCK_ATTR_RE.match(line)
         if attr_m and current is not None:
-            val_clean = _strip_yaml_comment(attr_m.group(2)).strip()
-            current[attr_m.group(1)] = _unquote(val_clean)
+            k = attr_m.group(1) or attr_m.group(2) or attr_m.group(3)
+            val_clean = _strip_yaml_comment(attr_m.group(4)).strip()
+            current[k] = _unquote(val_clean)
             continue
 
         return ("malformed", None, None)
@@ -244,13 +275,13 @@ def refresh_file(root: Path, rel_md: str) -> dict:
         target = safe_local_file(root, item["path"])
         updated.append({"path": item["path"], "verified_hash": sha256_prefix(target)})
 
-    fm_match = re.match(r"^---\n([\s\S]+?)\n(---(?:\n|$)[\s\S]*)$", norm)
-    if not fm_match:
+    status, bom, prefix, fm_lines, suffix = _extract_frontmatter_lines(norm)
+    if status != "ok":
         raise ValueError(f"Invalid frontmatter in {rel_md}")
-    fm_lines = fm_match.group(1).split("\n")
     start_idx, end_idx = span
     new_fm_lines = fm_lines[:start_idx] + [f"code_refs: {json.dumps(updated)}"] + fm_lines[end_idx + 1 :]
-    new_text = "---\n" + "\n".join(new_fm_lines) + "\n" + fm_match.group(2)
+    parts = prefix + ["---"] + new_fm_lines
+    new_text = bom + "\n".join(parts) + "\n" + suffix
     if had_crlf:
         new_text = new_text.replace("\n", "\r\n")
     md_path.write_text(new_text, encoding="utf-8")

@@ -1,9 +1,9 @@
 # Changelog
 
-## [0.1.1] - Unreleased
+## [0.1.1] - 2026-11-25
 
 ### Fixed
-- **Fail-closed drift checking:** `tools/check_record_drift.py` and `packages/mcp-server/src/records.ts` now check `PROJECT.md` and every `.md` recursively under `docs/project/`, handle unindented YAML lists, commented `code_refs:` headers, and multi-line `[...]` JSON arrays consistently, reject empty non-`[]` or malformed `code_refs`, and refuse `--refresh` without mutating broken records.
+- **Fail-closed drift checking:** `tools/check_record_drift.py` and `packages/mcp-server/src/records.ts` now check `PROJECT.md` and every `.md` recursively under `docs/project/`, handle UTF-8 BOMs, leading blank lines, quoted `code_refs` keys/fields, unindented YAML lists, commented `code_refs:` headers, and multi-line `[...]` JSON arrays consistently, fail closed on malformed `---` frontmatter or empty non-`[]` / malformed `code_refs`, and refuse `--refresh` without mutating broken records.
 - **Relative EGM audit paths & inventory:** `tools/egm_review.py` now writes `Source Audit` paths relative to `--root` (or basename only when outside `--root`) and populates `Catalogued Code Files` from `<root>/knowledge-project.json`.
 - **Catalog extension & limit parity:** `tools/sync_catalog.py` now catalogs `.mjs`, `.cjs`, `.h`, and `.bash`, and skips and reports symlinks and files over `256 KiB`.
 - **Honest benchmark summary:** `packages/mcp-server/bench/run.mjs` prints `saves X%` or `uses X% more` (eliminating `--X%`), defines `PASS` as matching expected content/checks, and reports how many token-measured cases used more tokens than baseline.

@@ -20,7 +20,7 @@ export async function startMcpServer(projectRoot: string): Promise<void> {
   const sessionSeen: SessionSeen = { docs: new Map(), code: new Map() };
 
   const server = new Server(
-    { name: "project-knowledge-mcp", version: "0.1.0" },
+    { name: "project-knowledge-mcp", version: "0.1.1" },
     { capabilities: { tools: {} } },
   );
 

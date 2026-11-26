@@ -376,6 +376,27 @@ test("v0.1.1 #1: fail-closed drift parser covers all docs/project/*.md and forma
       const res = checkRepoDrift(caseDir);
       assert.equal(res.valid, c.expectValid, `${c.rel} (${c.body}) expected valid=${c.expectValid}, got ${JSON.stringify(res)}`);
     }
+
+    const rawDocCases = [
+      { label: "BOM wrong hash", raw: `\uFEFF---\nschema: "project-records/v1"\ncode_refs: [{"path": "src/a.ts", "verified_hash": "${badHash}"}]\n---\n# R\n`, expectValid: false },
+      { label: "BOM valid hash", raw: `\uFEFF---\nschema: "project-records/v1"\ncode_refs: [{"path": "src/a.ts", "verified_hash": "${goodHash}"}]\n---\n# R\n`, expectValid: true },
+      { label: "leading blank line wrong hash", raw: `\n\n---\nschema: "project-records/v1"\ncode_refs: [{"path": "src/a.ts", "verified_hash": "${badHash}"}]\n---\n# R\n`, expectValid: false },
+      { label: "leading blank line valid hash", raw: `\n\n---\nschema: "project-records/v1"\ncode_refs: [{"path": "src/a.ts", "verified_hash": "${goodHash}"}]\n---\n# R\n`, expectValid: true },
+      { label: "quoted double key wrong hash", raw: `---\n"code_refs": [{"path": "src/a.ts", "verified_hash": "${badHash}"}]\n---\n# R\n`, expectValid: false },
+      { label: "quoted single key valid hash", raw: `---\n'code_refs':\n  - 'path': src/a.ts\n    "verified_hash": ${goodHash}\n---\n# R\n`, expectValid: true },
+      { label: "malformed unclosed ---", raw: `---\nschema: "project-records/v1"\ncode_refs: [{"path": "src/a.ts", "verified_hash": "${badHash}"}]\n# missing close\n`, expectValid: false },
+      { label: "malformed 4-dash ----", raw: `----\nschema: "project-records/v1"\ncode_refs: [{"path": "src/a.ts", "verified_hash": "${badHash}"}]\n----\n# R\n`, expectValid: false },
+    ];
+    for (const rc of rawDocCases) {
+      const caseDir = mkdtempSync(join(dir, "raw-"));
+      mkdirSync(join(caseDir, "src"), { recursive: true });
+      mkdirSync(join(caseDir, "docs/project/decisions"), { recursive: true });
+      writeFileSync(join(caseDir, "src/a.ts"), "export const x = 1;\n");
+      writeFileSync(join(caseDir, "PROJECT.md"), "---\nschema: \"project-records/v1\"\n---\n# P\n");
+      writeFileSync(join(caseDir, "docs/project/decisions/D-0010.md"), rc.raw);
+      const res = checkRepoDrift(caseDir);
+      assert.equal(res.valid, rc.expectValid, `${rc.label} expected valid=${rc.expectValid}, got ${JSON.stringify(res)}`);
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
