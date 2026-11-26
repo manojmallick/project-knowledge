@@ -2,9 +2,9 @@
 schema: "project-records/v1"
 kind: "roadmap"
 id: "project-knowledge-roadmap"
-updated: "2026-11-25"
+updated: "2026-11-26"
 ---
-# Roadmap (`0.1.0`)
+# Roadmap (`0.1.x`)
 
 Baseline: [Scope](SCOPE.md).
 
