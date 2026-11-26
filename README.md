@@ -98,6 +98,15 @@ Key operational limits:
 
 ---
 
+## Real-client test
+
+- **Setup:** `claude-sonnet-5-5`, 5 read-only code questions on a scratch copy of SigMap, 15 runs per arm (`with pk-mcp` vs `without pk-mcp`), without `AGENTS.md` or `CLAUDE.md` guidance.
+- **Result:** The model called `pk-mcp` **0/15** times. All **30** answers scored **2/2**.
+- **Tokens & overhead:** No token or accuracy benefit was shown (`552,169` total input / `18,528` output tokens vs `569,778` total input / `20,090` output tokens across 15 runs per arm). Connecting the server appeared to add about 460 input tokens per turn.
+- **Limits:** One model, one repo, easy tasks, `gen-context.js` removed, and answers scored by Claude.
+
+---
+
 ## Alternatives
 
 - **`ripgrep` + editor/agent `read_file`**: Simpler and zero-setup for small repos or pure keyword search; adds no structured decision records or `code_refs` drift checking.
