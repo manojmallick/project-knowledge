@@ -12,14 +12,18 @@ export interface SymbolEntry {
   end: number;
   parent?: string;
   calls: string[];
+  tokens?: string[];
 }
 
 export interface FileAstCache {
   mtimeMs: number;
+  ctimeMs: number;
+  size: number;
   sha256: string;
   totalLines: number;
   symbols: SymbolEntry[];
   tokens: string[];
+  pathTokenSet: Set<string>;
 }
 
 export interface RepoSearchIndex {
@@ -27,9 +31,8 @@ export interface RepoSearchIndex {
   exactSymToFiles: Map<string, Set<string>>;
   fileTokens: Map<string, string[]>;
   fileSyms: Map<string, string[]>;
-  fileMeta: Map<string, { abs: string; mtimeMs: number }>;
+  fileMeta: Map<string, { abs: string; mtimeMs: number; ctimeMs: number; size: number }>;
   skippedFiles: Map<string, string>;
-  lastSyncedAt: number;
 }
 
 const MAX_INDEXABLE_BYTES = 256 * 1024;
@@ -321,13 +324,20 @@ async function extractTreeSitterSymbols(ext: string, text: string): Promise<Symb
 export async function getFileAst(absPath: string, relPath: string): Promise<FileAstCache> {
   const st = statSync(absPath);
   const existing = cache.get(absPath);
-  if (existing && existing.mtimeMs === st.mtimeMs) {
+  if (
+    existing &&
+    existing.mtimeMs === st.mtimeMs &&
+    existing.ctimeMs === st.ctimeMs &&
+    existing.size === st.size
+  ) {
     return existing;
   }
   const text = readFileSync(absPath, "utf8");
   const digest = sha256(text);
   if (existing && existing.sha256 === digest) {
     existing.mtimeMs = st.mtimeMs;
+    existing.ctimeMs = st.ctimeMs;
+    existing.size = st.size;
     return existing;
   }
   const ext = extname(relPath).toLowerCase();
@@ -337,12 +347,17 @@ export async function getFileAst(absPath: string, relPath: string): Promise<File
   } else if (TS_LANG_SPECS[ext]) {
     symbols = await extractTreeSitterSymbols(ext, text);
   }
+  const pathTokens = tokenizeText(relPath);
+  for (const sym of symbols) sym.tokens = tokenizeText(sym.symbol);
   const entry: FileAstCache = {
     mtimeMs: st.mtimeMs,
+    ctimeMs: st.ctimeMs,
+    size: st.size,
     sha256: digest,
     totalLines: text.split(/\r?\n/).length,
     symbols,
-    tokens: [...new Set([...tokenizeText(relPath), ...symbols.flatMap(s => tokenizeText(s.symbol))])],
+    tokens: [...new Set([...pathTokens, ...symbols.flatMap(s => s.tokens ?? [])])],
+    pathTokenSet: new Set(pathTokens),
   };
   cache.set(absPath, entry);
   return entry;
@@ -374,7 +389,7 @@ export interface CandidateQueryResult {
 
 export async function queryCandidateFiles(
   rootKey: string,
-  files: { rel: string; abs: string }[],
+  files: { rel: string; abs: string; mtimeMs?: number; ctimeMs?: number; size?: number }[],
   qTokens: Set<string>,
   query: string,
 ): Promise<CandidateQueryResult> {
@@ -387,59 +402,71 @@ export async function queryCandidateFiles(
       fileSyms: new Map(),
       fileMeta: new Map(),
       skippedFiles: new Map(),
-      lastSyncedAt: 0,
     };
     repoIndexes.set(rootKey, idx);
   }
 
-  const now = Date.now();
-  if (now - idx.lastSyncedAt > 1500) {
-    idx.skippedFiles.clear();
-    const currentRels = new Set(files.map(f => f.rel));
-    for (const cachedRel of [...idx.fileMeta.keys()]) {
-      if (!currentRels.has(cachedRel)) evictFile(idx, cachedRel);
-    }
-    for (const { rel, abs } of files) {
-      let st;
+  idx.skippedFiles.clear();
+  let knownCount = 0;
+
+  for (const f of files) {
+    const { rel, abs } = f;
+    let mtimeMs = f.mtimeMs;
+    let ctimeMs = f.ctimeMs;
+    let size = f.size;
+    if (mtimeMs === undefined || ctimeMs === undefined || size === undefined) {
       try {
-        st = statSync(abs);
+        const st = statSync(abs);
+        mtimeMs = st.mtimeMs;
+        ctimeMs = st.ctimeMs;
+        size = st.size;
       } catch (err) {
         evictFile(idx, rel, abs);
         const code = (err as NodeJS.ErrnoException)?.code;
         idx.skippedFiles.set(rel, code === "ENOENT" ? `Missing catalogued file: ${rel}` : `Unreadable catalogued file: ${rel}`);
         continue;
       }
-      if (st.size > MAX_INDEXABLE_BYTES) {
-        evictFile(idx, rel, abs);
-        idx.skippedFiles.set(rel, `File exceeds 256 KiB limit: ${rel}`);
-        continue;
-      }
-      const prev = idx.fileMeta.get(rel);
-      if (prev && prev.abs === abs && prev.mtimeMs === st.mtimeMs) continue;
-
-      try {
-        removeFromRepoIndex(idx, rel);
-        const ast = await getFileAst(abs, rel);
-        const symNames = [...new Set(ast.symbols.map(s => s.symbol.toLowerCase()))];
-        for (const tok of ast.tokens) {
-          let set = idx.tokenToFiles.get(tok);
-          if (!set) { set = new Set(); idx.tokenToFiles.set(tok, set); }
-          set.add(rel);
-        }
-        for (const sym of symNames) {
-          let set = idx.exactSymToFiles.get(sym);
-          if (!set) { set = new Set(); idx.exactSymToFiles.set(sym, set); }
-          set.add(rel);
-        }
-        idx.fileTokens.set(rel, ast.tokens);
-        idx.fileSyms.set(rel, symNames);
-        idx.fileMeta.set(rel, { abs, mtimeMs: st.mtimeMs });
-      } catch {
-        evictFile(idx, rel, abs);
-        idx.skippedFiles.set(rel, `Unparseable or unreadable catalogued file: ${rel}`);
-      }
     }
-    idx.lastSyncedAt = now;
+    if (size > MAX_INDEXABLE_BYTES) {
+      evictFile(idx, rel, abs);
+      idx.skippedFiles.set(rel, `File exceeds 256 KiB limit: ${rel}`);
+      continue;
+    }
+    const prev = idx.fileMeta.get(rel);
+    if (prev) {
+      knownCount++;
+      if (prev.abs === abs && prev.mtimeMs === mtimeMs && prev.ctimeMs === ctimeMs && prev.size === size) continue;
+    }
+
+    try {
+      removeFromRepoIndex(idx, rel);
+      const ast = await getFileAst(abs, rel);
+      const symNames = [...new Set(ast.symbols.map(s => s.symbol.toLowerCase()))];
+      for (const tok of ast.tokens) {
+        let set = idx.tokenToFiles.get(tok);
+        if (!set) { set = new Set(); idx.tokenToFiles.set(tok, set); }
+        set.add(rel);
+      }
+      for (const sym of symNames) {
+        let set = idx.exactSymToFiles.get(sym);
+        if (!set) { set = new Set(); idx.exactSymToFiles.set(sym, set); }
+        set.add(rel);
+      }
+      idx.fileTokens.set(rel, ast.tokens);
+      idx.fileSyms.set(rel, symNames);
+      idx.fileMeta.set(rel, { abs, mtimeMs: ast.mtimeMs, ctimeMs: ast.ctimeMs, size: ast.size });
+      if (!prev) knownCount++;
+    } catch {
+      evictFile(idx, rel, abs);
+      idx.skippedFiles.set(rel, `Unparseable or unreadable catalogued file: ${rel}`);
+    }
+  }
+
+  if (knownCount !== idx.fileMeta.size) {
+    const currentRels = new Set(files.map(f => f.rel));
+    for (const cachedRel of [...idx.fileMeta.keys()]) {
+      if (!currentRels.has(cachedRel)) evictFile(idx, cachedRel);
+    }
   }
 
   const candidateRels = new Set<string>();
@@ -455,19 +482,6 @@ export async function queryCandidateFiles(
   for (const rel of candidateRels) {
     const meta = idx.fileMeta.get(rel);
     if (!meta) continue;
-    try {
-      const st = statSync(meta.abs);
-      if (st.size > MAX_INDEXABLE_BYTES) {
-        evictFile(idx, rel, meta.abs);
-        idx.skippedFiles.set(rel, `File exceeds 256 KiB limit: ${rel}`);
-        continue;
-      }
-    } catch (err) {
-      evictFile(idx, rel, meta.abs);
-      const code = (err as NodeJS.ErrnoException)?.code;
-      idx.skippedFiles.set(rel, code === "ENOENT" ? `Missing catalogued file: ${rel}` : `Unreadable catalogued file: ${rel}`);
-      continue;
-    }
     const ast = cache.get(meta.abs);
     if (ast) out.push({ rel, abs: meta.abs, ast });
   }
@@ -475,4 +489,14 @@ export async function queryCandidateFiles(
     .map(([path, reason]) => ({ path, reason }))
     .sort((a, b) => a.path.localeCompare(b.path));
   return { candidates: out, skipped };
+}
+
+export function lookupExactSymbolFiles(rootKey: string, symbols: Iterable<string>): string[] {
+  const idx = repoIndexes.get(rootKey);
+  if (!idx) return [];
+  const files = new Set<string>();
+  for (const sym of symbols) {
+    for (const rel of idx.exactSymToFiles.get(sym.toLowerCase()) ?? []) files.add(rel);
+  }
+  return [...files];
 }

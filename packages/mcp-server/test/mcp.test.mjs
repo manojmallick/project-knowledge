@@ -184,12 +184,17 @@ test("Stage 2 #1: missing catalogued file deleted mid-session does not crash", a
     const send = obj => child.stdin.write(JSON.stringify(obj) + "\n");
     const lines = [];
     const waitReply = id => new Promise((res, rej) => {
+      let timer;
       const check = () => {
         const hit = lines.find(l => l.id === id);
-        if (hit) return res(hit);
-        setTimeout(check, 10);
+        if (hit) {
+          clearTimeout(timer);
+          return res(hit);
+        }
+        setTimeout(check, 10).unref();
       };
-      setTimeout(() => rej(new Error(`timeout ${id}`)), 5000);
+      timer = setTimeout(() => rej(new Error(`timeout ${id}`)), 5000);
+      timer.unref();
       check();
     });
     let buf = "";
@@ -560,6 +565,110 @@ test("Before Part B #2: get_project_context reports skipped catalogued files (ov
       assert.ok(!missing.reason.includes(dir), "Skip reason must not expose host temp directory path");
     }
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Before Part B #1: skippedFiles caps at first 10 with total count and respects response budget", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mcp-skip-cap-"));
+  try {
+    mkdirSync(join(dir, "src"), { recursive: true });
+    writeFileSync(join(dir, "PROJECT.md"), "---\nschema: \"project-records/v1\"\nkind: \"project\"\nid: \"skip-cap\"\n---\n# SkipCap\n");
+    writeFileSync(join(dir, "src/ok.ts"), "export function okFn() { return 1; }\n");
+    const missingPaths = Array.from({ length: 15 }, (_, i) => `src/missing_${String(i + 1).padStart(2, "0")}.ts`);
+    writeFileSync(join(dir, "knowledge-project.json"), JSON.stringify({
+      schema: "knowledge-project/v1",
+      projectId: "skip-cap",
+      codeFiles: ["src/ok.ts", ...missingPaths],
+    }));
+
+    const responses = await runMcpSession(dir, [
+      { name: "get_project_context", arguments: { query: "Where is okFn?" } },
+      { name: "get_project_context", arguments: { query: "Where is okFn?", budget: 120 } },
+    ]);
+
+    const fullCtx = JSON.parse(responses[2].result.content[0].text);
+    assert.equal(fullCtx.skippedFilesCount, 15, "skippedFilesCount must report total skipped count");
+    assert.equal(fullCtx.skippedFiles.length, 10, "skippedFiles must cap at first 10 items");
+    assert.equal(fullCtx.skippedFiles[0].path, "src/missing_01.ts");
+    assert.equal(fullCtx.skippedFiles[9].path, "src/missing_10.ts");
+    assert.ok(fullCtx.omitted.some(o => o.includes("skipped_files")), `Expected omitted note for capped skippedFiles, got ${JSON.stringify(fullCtx.omitted)}`);
+
+    const tightCtx = JSON.parse(responses[3].result.content[0].text);
+    assert.equal(tightCtx.skippedFilesCount, 15, "tight budget must still report total skippedFilesCount");
+    assert.ok(tightCtx.skippedFiles.length < 10, `tight budget (120 tok) must trim skippedFiles below 10, got ${tightCtx.skippedFiles.length}`);
+    assert.ok(JSON.stringify(tightCtx.skippedFiles).length <= 300, "tight budget skippedFiles JSON must stay bounded");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Before Part B #2b: code & catalog cache invalidates when a catalogued file changes, appears, or disappears", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mcp-live-cache-"));
+  let child;
+  try {
+    mkdirSync(join(dir, "src"), { recursive: true });
+    writeFileSync(join(dir, "PROJECT.md"), "---\nschema: \"project-records/v1\"\nkind: \"project\"\nid: \"live-cache\"\n---\n# LiveCache\n");
+    writeFileSync(join(dir, "src/a.ts"), "export function alphaOne() { return 1; }\n");
+    writeFileSync(join(dir, "knowledge-project.json"), JSON.stringify({
+      schema: "knowledge-project/v1",
+      projectId: "live-cache",
+      codeFiles: ["src/a.ts", "src/b.ts"],
+    }));
+
+    child = spawn("node", [SERVER_DIST, "--project", dir], { stdio: ["pipe", "pipe", "pipe"] });
+    const send = obj => child.stdin.write(JSON.stringify(obj) + "\n");
+    const lines = [];
+    const waitReply = id => new Promise((res, rej) => {
+      let timer;
+      const check = () => {
+        const hit = lines.find(l => l.id === id);
+        if (hit) {
+          clearTimeout(timer);
+          return res(hit);
+        }
+        setTimeout(check, 10).unref();
+      };
+      timer = setTimeout(() => rej(new Error(`timeout ${id}`)), 5000);
+      timer.unref();
+      check();
+    });
+    let buf = "";
+    child.stdout.on("data", d => {
+      buf += d.toString();
+      const parts = buf.split("\n");
+      buf = parts.pop() ?? "";
+      for (const p of parts) if (p.trim()) lines.push(JSON.parse(p));
+    });
+
+    send({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "t", version: "1" } } });
+    await waitReply(1);
+    send({ jsonrpc: "2.0", method: "notifications/initialized" });
+
+    // 1. Initial: src/a.ts has alphaOne, src/b.ts is missing -> skippedFiles
+    send({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "get_project_context", arguments: { query: "Where is alphaOne?" } } });
+    const ctx1 = JSON.parse((await waitReply(2)).result.content[0].text);
+    assert.ok(ctx1.code.some(c => c.symbol === "alphaOne"));
+    assert.ok(ctx1.skippedFiles?.some(s => s.path === "src/b.ts"));
+
+    // 2. Immediately modify src/a.ts (same-second edit) and create src/b.ts (without touching knowledge-project.json)
+    writeFileSync(join(dir, "src/a.ts"), "export function alphaOne() { return 1; }\nexport function alphaTwo() { return 2; }\n");
+    writeFileSync(join(dir, "src/b.ts"), "export function betaAppear() { return 99; }\n");
+
+    send({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "get_project_context", arguments: { query: "Where is alphaTwo and betaAppear?" } } });
+    const ctx2 = JSON.parse((await waitReply(3)).result.content[0].text);
+    assert.ok(ctx2.code.some(c => c.symbol === "alphaTwo"), `Expected changed file symbol alphaTwo, got ${JSON.stringify(ctx2.code.map(c => c.symbol))}`);
+    assert.ok(ctx2.code.some(c => c.symbol === "betaAppear"), `Expected newly appeared file symbol betaAppear, got ${JSON.stringify(ctx2.code.map(c => c.symbol))}`);
+    assert.equal(ctx2.skippedFiles, undefined, `Expected no skippedFiles once src/b.ts appeared, got ${JSON.stringify(ctx2.skippedFiles)}`);
+
+    // 3. Delete src/b.ts without touching knowledge-project.json
+    unlinkSync(join(dir, "src/b.ts"));
+    send({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "get_project_context", arguments: { query: "Where is betaAppear?" } } });
+    const ctx3 = JSON.parse((await waitReply(4)).result.content[0].text);
+    assert.ok(!ctx3.code.some(c => c.symbol === "betaAppear"), "Disappeared src/b.ts must not return betaAppear");
+    assert.ok(ctx3.skippedFiles?.some(s => s.path === "src/b.ts"), "Disappeared src/b.ts must be reported in skippedFiles");
+  } finally {
+    try { child?.stdin.end(); child?.kill(); } catch {}
     rmSync(dir, { recursive: true, force: true });
   }
 });
