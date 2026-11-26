@@ -1,6 +1,6 @@
 # Documentation
 
-Structured **Guide** and **Reference** documentation for **Project Knowledge (`0.1.0`)** — combining portable `project-records/v1`, `code_refs` drift checks, and the TypeScript + Tree-sitter MCP server (`packages/mcp-server`).
+Structured **Guide** and **Reference** documentation for **Project Knowledge (`0.1.1`)** — combining portable `project-records/v1`, `code_refs` drift checks, and the TypeScript + Tree-sitter MCP server (`packages/mcp-server`).
 
 ---
 

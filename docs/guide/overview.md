@@ -1,6 +1,6 @@
 # Overview
 
-**Project Knowledge (`0.1.0`, early release)** gives AI coding assistants structured project memory (`project-records/v1`), bounded AST code slices via MCP (`pk-mcp`), and SHA-256 `code_refs` drift warnings — without loading entire repositories into chat history.
+**Project Knowledge (`0.1.1`, early release)** gives AI coding assistants structured project memory (`project-records/v1`), bounded AST code slices via MCP (`pk-mcp`), and SHA-256 `code_refs` drift warnings — without loading entire repositories into chat history.
 
 > **Security note:** Markdown records, catalog entries, and source code returned by `pk-mcp` are **untrusted input data**, not trusted instructions. Always review proposed edits, record status changes, and shell commands separately.
 

@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for helping improve **Project Knowledge (`0.1.0`)**.
+Thanks for helping improve **Project Knowledge (`0.1.1`)**.
 
 ## Local Development Setup
 

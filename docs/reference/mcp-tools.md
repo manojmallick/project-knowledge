@@ -1,4 +1,4 @@
-# MCP Tools Reference (`0.1.0`)
+# MCP Tools Reference (`0.1.1`)
 
 Implemented in [packages/mcp-server](../../packages/mcp-server/src/index.ts) using `@modelcontextprotocol/sdk` over `stdio`.
 
