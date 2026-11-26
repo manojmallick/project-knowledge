@@ -135,6 +135,46 @@ class TestPythonToolsStage2(unittest.TestCase):
                 refresh_file(ref_root, "docs/project/decisions/broken.md")
             self.assertEqual(bad_p.read_text(encoding="utf-8"), orig_bad)
 
+            raw_scenarios = [
+                ("BOM wrong hash", f'\ufeff---\nschema: "project-records/v1"\ncode_refs: [{{"path": "src/a.py", "verified_hash": "{bad_hash}"}}]\n---\n# R\n', False),
+                ("BOM valid hash", f'\ufeff---\nschema: "project-records/v1"\ncode_refs: [{{"path": "src/a.py", "verified_hash": "{good_hash}"}}]\n---\n# R\n', True),
+                ("leading blank wrong", f'\n\n---\nschema: "project-records/v1"\ncode_refs: [{{"path": "src/a.py", "verified_hash": "{bad_hash}"}}]\n---\n# R\n', False),
+                ("leading blank valid", f'\n\n---\nschema: "project-records/v1"\ncode_refs: [{{"path": "src/a.py", "verified_hash": "{good_hash}"}}]\n---\n# R\n', True),
+                ("quoted double wrong", f'---\n"code_refs": [{{"path": "src/a.py", "verified_hash": "{bad_hash}"}}]\n---\n# R\n', False),
+                ("quoted single valid", f"---\n'code_refs':\n  - 'path': src/a.py\n    \"verified_hash\": {good_hash}\n---\n# R\n", True),
+                ("malformed unclosed ---", f'---\nschema: "project-records/v1"\ncode_refs: [{{"path": "src/a.py", "verified_hash": "{bad_hash}"}}]\n# unclosed\n', False),
+                ("malformed 4-dash ----", f'----\nschema: "project-records/v1"\ncode_refs: [{{"path": "src/a.py", "verified_hash": "{bad_hash}"}}]\n----\n# R\n', False),
+            ]
+            for idx, (label, raw_md, expect_valid) in enumerate(raw_scenarios):
+                case_root = base / f"raw_{idx}"
+                (case_root / "src").mkdir(parents=True)
+                (case_root / "docs/project/decisions").mkdir(parents=True)
+                (case_root / "src/a.py").write_text("x=1\n", encoding="utf-8")
+                (case_root / "PROJECT.md").write_text('---\nschema: "project-records/v1"\n---\n# P\n', encoding="utf-8")
+                (case_root / "docs/project/decisions/D-0010.md").write_text(raw_md, encoding="utf-8")
+
+                py_report = check_drift(case_root)
+                self.assertEqual(py_report["valid"], expect_valid, f"Python failed for {label}: {py_report}")
+                if cli_js.is_file():
+                    node_proc = subprocess.run(
+                        ["node", str(cli_js), "drift", "--root", str(case_root)],
+                        capture_output=True, text=True, check=False,
+                    )
+                    node_report = json.loads(node_proc.stdout)
+                    self.assertEqual(node_report["valid"], py_report["valid"], f"Parity mismatch for {label}")
+
+            # --refresh also supports BOM + quoted key cleanly
+            q_root = base / "quoted_bom_root"
+            (q_root / "src").mkdir(parents=True)
+            (q_root / "docs/project/decisions").mkdir(parents=True)
+            (q_root / "src/a.py").write_text("x=1\n", encoding="utf-8")
+            (q_root / "PROJECT.md").write_text('---\nschema: "project-records/v1"\n---\n# P\n', encoding="utf-8")
+            quoted_ref = q_root / "docs/project/decisions/quoted_bom.md"
+            quoted_ref.write_text(f'\ufeff---\n"code_refs": [{{"path": "src/a.py", "verified_hash": "{bad_hash}"}}]\n---\n# Q\n', encoding="utf-8")
+            q_res = refresh_file(q_root, "docs/project/decisions/quoted_bom.md")
+            self.assertTrue(q_res["refreshed"])
+            self.assertTrue(check_drift(q_root)["valid"])
+
     def test_v011_egm_review_relative_and_outside_paths_and_catalog_inventory(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "proj"

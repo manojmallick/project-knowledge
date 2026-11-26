@@ -131,10 +131,33 @@ function stripYamlComment(raw: string): string {
   return raw;
 }
 
+function extractFrontmatterLines(text: string): { status: "none" | "ok" | "malformed"; lines: string[] } {
+  let norm = text.replace(/\r\n/g, "\n");
+  if (norm.startsWith("\uFEFF")) norm = norm.slice(1);
+  const allLines = norm.split("\n");
+  let idx = 0;
+  while (idx < allLines.length && !allLines[idx].trim()) idx++;
+  if (idx >= allLines.length) return { status: "none", lines: [] };
+  const first = allLines[idx];
+  if (/^---[ \t]*$/.test(first)) {
+    let closeIdx = -1;
+    for (let j = idx + 1; j < allLines.length; j++) {
+      if (/^---[ \t]*$/.test(allLines[j])) {
+        closeIdx = j;
+        break;
+      }
+    }
+    if (closeIdx === -1) return { status: "malformed", lines: [] };
+    return { status: "ok", lines: allLines.slice(idx + 1, closeIdx) };
+  }
+  if (/^-{2,}[ \t]*$/.test(first)) return { status: "malformed", lines: [] };
+  return { status: "none", lines: [] };
+}
+
 function parseCodeRefsFromLines(fmLines: string[]): { kind: "none" | "empty" | "list" | "malformed"; items?: unknown[] } {
   const hits: number[] = [];
   for (let i = 0; i < fmLines.length; i++) {
-    if (/^code_refs\s*:/.test(fmLines[i])) hits.push(i);
+    if (/^(?:code_refs|"code_refs"|'code_refs')\s*:/.test(fmLines[i])) hits.push(i);
   }
   if (hits.length === 0) return { kind: "none" };
   if (hits.length > 1) return { kind: "malformed" };
@@ -195,7 +218,7 @@ function parseCodeRefsFromLines(fmLines: string[]): { kind: "none" | "empty" | "
     const line = fmLines[li];
     const stripped = line.trim();
     if (!stripped || stripped.startsWith("#")) continue;
-    if (!/^[ \t]/.test(line) && !stripped.startsWith("-") && /^[A-Za-z0-9_.-]+\s*:/.test(line)) {
+    if (!/^[ \t]/.test(line) && !stripped.startsWith("-") && /^(?:[A-Za-z0-9_.-]+|"[A-Za-z0-9_.-]+"|'[A-Za-z0-9_.-]+')\s*:/.test(line)) {
       break;
     }
     const itemMatch = /^[ \t]*-(?:\s+(.*)|\s*)$/.exec(line);
@@ -216,15 +239,17 @@ function parseCodeRefsFromLines(fmLines: string[]): { kind: "none" | "empty" | "
           return { kind: "malformed" };
         }
       } else {
-        const kv = /^([A-Za-z0-9_.-]+)\s*:\s*(.*)$/.exec(body);
+        const kv = /^(?:([A-Za-z0-9_.-]+)|"([A-Za-z0-9_.-]+)"|'([A-Za-z0-9_.-]+)')\s*:\s*(.*)$/.exec(body);
         if (!kv) return { kind: "malformed" };
-        current = { [kv[1]]: unquoteScalar(kv[2]) };
+        const k = kv[1] || kv[2] || kv[3];
+        current = { [k]: unquoteScalar(kv[4]) };
       }
       continue;
     }
-    const attrMatch = /^[ \t]+([A-Za-z0-9_.-]+)\s*:\s*(.*)$/.exec(line);
+    const attrMatch = /^[ \t]+(?:([A-Za-z0-9_.-]+)|"([A-Za-z0-9_.-]+)"|'([A-Za-z0-9_.-]+)')\s*:\s*(.*)$/.exec(line);
     if (attrMatch && current !== null) {
-      current[attrMatch[1]] = unquoteScalar(stripYamlComment(attrMatch[2]));
+      const k = attrMatch[1] || attrMatch[2] || attrMatch[3];
+      current[k] = unquoteScalar(stripYamlComment(attrMatch[4]));
       continue;
     }
     return { kind: "malformed" };
@@ -235,11 +260,11 @@ function parseCodeRefsFromLines(fmLines: string[]): { kind: "none" | "empty" | "
 }
 
 function parseFrontmatter(text: string): Record<string, unknown> {
-  const norm = text.replace(/\r\n/g, "\n");
-  const match = /^---\n([\s\S]+?)\n---(?:\n|$)/.exec(norm);
-  if (!match) return {};
+  const fm = extractFrontmatterLines(text);
+  if (fm.status === "none") return {};
+  if (fm.status === "malformed") return { __malformedCodeRefs: true };
   const result: Record<string, unknown> = {};
-  const lines = match[1].split("\n");
+  const lines = fm.lines;
   const codeRefs = parseCodeRefsFromLines(lines);
   if (codeRefs.kind === "malformed") {
     result.__malformedCodeRefs = true;
@@ -249,10 +274,10 @@ function parseFrontmatter(text: string): Record<string, unknown> {
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
+    if (/^(?:code_refs|"code_refs"|'code_refs')\s*:/.test(line)) continue;
     const m = /^([a-z_]+):(?:\s*(.*))?$/.exec(line);
     if (!m) continue;
     const key = m[1];
-    if (key === "code_refs") continue;
     const val = stripYamlComment(m[2] ?? "").trim();
     if (val) {
       try {
