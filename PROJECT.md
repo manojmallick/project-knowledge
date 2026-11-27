@@ -2,7 +2,7 @@
 schema: "project-records/v1"
 kind: "project"
 id: "project-knowledge"
-updated: "2026-11-26"
+updated: "2026-11-27"
 baseline: "release-0.1.0"
 scope: "docs/project/SCOPE.md"
 architecture: "docs/project/ARCHITECTURE.md"
@@ -14,12 +14,11 @@ worklog: "docs/project/work/2026-11.md"
 
 Local TypeScript + Tree-sitter MCP server (`pk-mcp`), portable `project-records/v1` schema tools, and `code_refs` drift checking.
 
-## Current State — 2026-11-26
+## Current State — 2026-11-27
 
 - `packages/mcp-server` exposes `get_project_context`, `get_file_outline`, and `read_code_range` over stdio MCP and CLI (`pk-mcp`).
-- Python tooling (`tools/maintain-project-records/`, `tools/sync_catalog.py`, `tools/check_record_drift.py`, `tools/egm_review.py`) runs offline with standard library Python only.
-- Included fixtures: `examples/quickstart` (TypeScript + Python) and `packages/mcp-server/bench/fixtures/tsx-app`.
-- Early public release (`v0.1.1`); acceptance and external real-agent benchmarks remain pending.
+- Offline replay and sandbox checks pass after Item 1–3a hardening (`20/20` MCP/CLI tests, `16/16` `bench/run.mjs --strict`, `24/24` pinned external repo probes, Python/record tests, and quickstart tests).
+- Repository is temporarily private with GitHub Pages disabled pending maintainer-approved opt-in real-client re-test (`packages/mcp-server/bench/client-bench.mjs --execute`) and final acceptance (`Roadmap` `Acceptance: pending`).
 
 ## Navigation
 

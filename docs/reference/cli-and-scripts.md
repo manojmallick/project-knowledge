@@ -15,6 +15,11 @@ node packages/mcp-server/dist/cli.js range <path> <start> <end> [--project .]
 node packages/mcp-server/dist/cli.js drift [--root .] [--strict]
 ```
 
+## Benchmarks (`packages/mcp-server/bench/`)
+- `node packages/mcp-server/bench/run.mjs --strict`: Runs offline MCP fixtures, polyglot AST checks, temp-dir drift sandboxes, and 1,000-file scale latency checks, exiting nonzero on any failure.
+- `node packages/mcp-server/bench/external.mjs`: Benchmarks against pinned GitHub repositories (real-world recall and vs-answer-file token counts).
+- `node packages/mcp-server/bench/client-bench.mjs --repo <dir> [--execute]`: Safe `--dry-run` setup and `pk-mcp` health check at `$0` model cost by default; opt-in `--execute` runs blinded paired Claude Code arms with `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`.
+
 ---
 
 ## `project_records.py`

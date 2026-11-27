@@ -39,9 +39,13 @@ If using `--resolve <findings.md>`, `egm_review.py` appends the audit text to th
 
 ## 3. CI Verification
 
-Run record schema validation and strict drift checks on pull requests:
+Run unit tests, strict offline benchmarks, record schema validation, and drift checks (as in `.github/workflows/ci.yml`):
 
 ```sh
+(cd packages/mcp-server && npm test && node bench/run.mjs --strict && node dist/cli.js drift --root ../.. --strict)
+python3 -m unittest tools/test_python_tools.py -v
+python3 -m unittest discover -s tools/maintain-project-records/scripts -p "test_*.py" -v
+(cd examples/quickstart && python3 -m unittest discover -s tests -v)
 python3 tools/maintain-project-records/scripts/project_records.py validate --root .
 python3 tools/check_record_drift.py --root . --strict
 ```

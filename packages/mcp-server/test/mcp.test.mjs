@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -8,6 +8,7 @@ import { sha256 } from "../dist/ast.js";
 import { checkRepoDrift, classifyTask } from "../dist/records.js";
 
 const SERVER_DIST = resolve("dist/index.js");
+const CLI_DIST = resolve("dist/cli.js");
 const QUICKSTART_DIR = resolve("../../examples/quickstart");
 
 function runMcpSession(projectDir, calls) {
@@ -905,5 +906,133 @@ test("Item 2: enclosing block dedup, exact-anchor priority over Step 4 callees, 
     assert.ok(lowerIdx === -1 || handleIdx < lowerIdx, `Expected Handle (${handleIdx}) ahead of handle (${lowerIdx})`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Item 3a-1: pk-mcp CLI subcommands (--help, context, outline, range, drift) and clean non-zero error exit", () => {
+  const helpOut = execFileSync("node", [CLI_DIST, "--help"], { encoding: "utf8" });
+  assert.match(helpOut, /pk-mcp/);
+  assert.match(helpOut, /\bcontext\b/);
+  assert.match(helpOut, /\boutline\b/);
+  assert.match(helpOut, /\brange\b/);
+  assert.match(helpOut, /\bdrift\b/);
+
+  const ctx = JSON.parse(execFileSync("node", [CLI_DIST, "context", "--project", QUICKSTART_DIR, "--query", "Where is calculateBudget?"], { encoding: "utf8" }));
+  assert.ok(ctx.code.some(c => c.symbol === "calculateBudget"), "CLI context must return calculateBudget");
+
+  const outline = JSON.parse(execFileSync("node", [CLI_DIST, "outline", "--project", "bench/fixtures/tsx-app", "src/WidgetCard.tsx"], { encoding: "utf8" }));
+  assert.ok(outline.symbols.some(s => s.symbol === "WidgetCard"), "CLI outline must list WidgetCard");
+
+  const range = JSON.parse(execFileSync("node", [CLI_DIST, "range", "src/WidgetCard.tsx", "15", "30", "--project", "bench/fixtures/tsx-app"], { encoding: "utf8" }));
+  assert.match(range.text, /handleIncrement/);
+
+  const drift = JSON.parse(execFileSync("node", [CLI_DIST, "drift", "--root", QUICKSTART_DIR, "--strict"], { encoding: "utf8" }));
+  assert.equal(drift.valid, true);
+
+  for (const badArgs of [["unknown-cmd"], ["context", "--project", QUICKSTART_DIR], ["range", "src/WidgetCard.tsx", "1", "260", "--project", "bench/fixtures/tsx-app"]]) {
+    let failedCleanly = false;
+    try {
+      execFileSync("node", [CLI_DIST, ...badArgs], { encoding: "utf8", stdio: "pipe" });
+    } catch (err) {
+      failedCleanly = err.status === 1 && !/^\s+at\s+/m.test(err.stderr ?? "");
+      assert.ok(err.status === 1, `Expected exit 1 for ${badArgs.join(" ")}, got ${err.status}`);
+      assert.ok(!/^\s+at\s+/m.test(err.stderr ?? ""), `Expected clean CLI error without stack trace, got:\n${err.stderr}`);
+    }
+    assert.ok(failedCleanly, `Expected failure for ${badArgs.join(" ")}`);
+  }
+});
+
+test("Item 3a-2: client-bench harness schedules balanced alternating arms, blinds outputs, summarizes stats, and runs --dry-run at $0 cost", async () => {
+  const mod = await import("../bench/client-bench.mjs");
+  const schedule = mod.buildRunSchedule(5, 3);
+  assert.equal(schedule.length, 30);
+  const byArm = { without_pk_mcp: 0, with_pk_mcp: 0 };
+  const byTaskArm = new Map();
+  for (const r of schedule) {
+    byArm[r.arm]++;
+    const key = `T${r.task}:${r.arm}`;
+    byTaskArm.set(key, (byTaskArm.get(key) ?? 0) + 1);
+  }
+  assert.equal(byArm.without_pk_mcp, 15);
+  assert.equal(byArm.with_pk_mcp, 15);
+  for (let t = 1; t <= 5; t++) {
+    assert.equal(byTaskArm.get(`T${t}:without_pk_mcp`), 3);
+    assert.equal(byTaskArm.get(`T${t}:with_pk_mcp`), 3);
+  }
+  // R1 and R2 reverse starting arm for every task
+  for (let t = 1; t <= 5; t++) {
+    const r1First = schedule.find(s => s.task === t && s.repeat === 1 && s.firstInPair)?.arm;
+    const r2First = schedule.find(s => s.task === t && s.repeat === 2 && s.firstInPair)?.arm;
+    assert.notEqual(r1First, r2First, `Repeat 1 and Repeat 2 must alternate starting arm on Task ${t}`);
+  }
+
+  const blind = mod.formatBlindedAnswer(3, "Daemon checks PID with signal 0.");
+  assert.equal(blind, "Task: 3\n\nDaemon checks PID with signal 0.\n");
+
+  const stats = mod.summarizeArmRuns([
+    {
+      arm: "with_pk_mcp",
+      status: "success",
+      retried: false,
+      pkMcpCalls: 2,
+      inputTokens: 10,
+      cacheWriteTokens: 100,
+      cacheReadTokens: 1000,
+      outputTokens: 50,
+      toolCalls: 3,
+      costUsd: 0.025,
+    },
+    {
+      arm: "with_pk_mcp",
+      status: "failed",
+      retried: true,
+      pkMcpCalls: 0,
+      inputTokens: 5,
+      cacheWriteTokens: 20,
+      cacheReadTokens: 200,
+      outputTokens: 10,
+      toolCalls: 1,
+      costUsd: 0.005,
+    },
+  ]);
+  assert.equal(stats.totalRuns, 2);
+  assert.equal(stats.succeeded, 1);
+  assert.equal(stats.failed, 1);
+  assert.equal(stats.retried, 1);
+  assert.equal(stats.pkMcpUsedRuns, 1);
+  assert.equal(stats.totalInputTokens, 1335);
+  assert.equal(stats.outputTokens, 60);
+
+  // Dry-run against a minimal temp repo must scrub excluded context files and verify pk-mcp health with 0 LLM calls
+  const repoDir = mkdtempSync(join(tmpdir(), "mcp-client-bench-repo-"));
+  const outRoot = mkdtempSync(join(tmpdir(), "mcp-client-bench-out-"));
+  try {
+    mkdirSync(join(repoDir, "src"), { recursive: true });
+    mkdirSync(join(repoDir, ".context"), { recursive: true });
+    writeFileSync(join(repoDir, "src/index.js"), "export function scan(input) { return '[REDACTED]'; }\n");
+    writeFileSync(join(repoDir, "AGENTS.md"), "Strip me in both arms\n");
+    writeFileSync(join(repoDir, "CONTRIBUTORS.md"), "Strip me too\n");
+    writeFileSync(join(repoDir, ".context/sig-index.json"), "{}\n");
+
+    const dryJson = JSON.parse(execFileSync("node", [
+      "bench/client-bench.mjs",
+      "--dry-run",
+      "--repo", repoDir,
+      "--source-roots", "src",
+      "--run-id", "unit-dry",
+      "--out-dir", outRoot,
+      "--tool-mode", "inline",
+    ], { encoding: "utf8" }));
+
+    assert.equal(dryJson.mode, "dry-run");
+    assert.equal(dryJson.executedModelCalls, 0);
+    assert.equal(dryJson.toolMode, "inline");
+    assert.equal(dryJson.mcpEnv.ENABLE_TOOL_SEARCH, "false");
+    assert.ok(dryJson.scratchVerify.ok, "Scratch pk-mcp verification must pass");
+    assert.equal(dryJson.scratchVerify.strippedPresent.length, 0, `Expected AGENTS/CONTRIBUTORS/.context stripped, got ${JSON.stringify(dryJson.scratchVerify.strippedPresent)}`);
+    assert.ok(!existsSync(join(outRoot, "unit-dry/mapping-and-metrics.json")), "dry-run must not fake run metrics");
+  } finally {
+    rmSync(repoDir, { recursive: true, force: true });
+    rmSync(outRoot, { recursive: true, force: true });
   }
 });

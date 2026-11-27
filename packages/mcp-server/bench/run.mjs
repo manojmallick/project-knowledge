@@ -344,3 +344,6 @@ if (failed.length) {
 }
 
 writeFileSync(join(BENCH_DIR, "latest-results.json"), JSON.stringify({ generatedAt: new Date().toISOString(), passed, total: all.length, results: all }, null, 2) + "\n");
+if (process.argv.includes("--strict") && failed.length > 0) {
+  process.exitCode = 1;
+}
