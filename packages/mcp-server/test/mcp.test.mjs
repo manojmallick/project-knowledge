@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -8,6 +8,7 @@ import { sha256 } from "../dist/ast.js";
 import { checkRepoDrift, classifyTask } from "../dist/records.js";
 
 const SERVER_DIST = resolve("dist/index.js");
+const CLI_DIST = resolve("dist/cli.js");
 const QUICKSTART_DIR = resolve("../../examples/quickstart");
 
 function runMcpSession(projectDir, calls) {
@@ -536,34 +537,56 @@ test("Step 2 A: external benchmark pins commits, ignores reports/, compares vs c
   assert.match(md, /0 full \/ 1 partial \/ 1 fail/);
 });
 
-test("Before Part B #2: get_project_context reports skipped catalogued files (over 256 KiB / missing) with reason", async () => {
+test("Before Part B #2: get_project_context indexes 280 KiB multi-line source files and skips single-line > 16 KiB, > 1 MiB, or missing files", async () => {
   const dir = mkdtempSync(join(tmpdir(), "mcp-skipped-"));
   try {
     mkdirSync(join(dir, "src"), { recursive: true });
     writeFileSync(join(dir, "PROJECT.md"), "---\nschema: \"project-records/v1\"\nkind: \"project\"\nid: \"skipped\"\n---\n# Skipped\n");
     writeFileSync(join(dir, "src/small.ts"), "export function helloWorld() { return 'ok'; }\n");
+    const bigPyLines = Array.from({ length: 6500 }, (_, i) => `def helper_${i}():\n    return ${i}  # padding text for multi-line source size`).concat([
+      "class APIRouter:",
+      "    def include_router(self, router):",
+      "        return router",
+    ]);
+    writeFileSync(join(dir, "src/large_multiline.py"), bigPyLines.join("\n") + "\n");
     writeFileSync(join(dir, "src/huge.py"), "def oversizedTarget():\n    pass\n# " + "a".repeat(270 * 1024) + "\n");
+    const overMibLines = Array.from({ length: 12000 }, (_, i) => `export const item_${i} = "${"x".repeat(90)}";`);
+    writeFileSync(join(dir, "src/over_mib.ts"), overMibLines.join("\n") + "\n");
     writeFileSync(join(dir, "knowledge-project.json"), JSON.stringify({
       schema: "knowledge-project/v1",
       projectId: "skipped",
-      codeFiles: ["src/small.ts", "src/huge.py", "src/missing.ts"],
+      codeFiles: ["src/small.ts", "src/large_multiline.py", "src/huge.py", "src/over_mib.ts", "src/missing.ts"],
     }));
 
     const responses = await runMcpSession(dir, [
-      { name: "get_project_context", arguments: { query: "Where is oversizedTarget or helloWorld?" } },
-      { name: "get_project_context", arguments: { query: "Where is oversizedTarget or helloWorld?" } },
+      { name: "get_project_context", arguments: { query: "Where is APIRouter or helloWorld?" } },
+      { name: "get_project_context", arguments: { query: "Where is APIRouter or helloWorld?" } },
+      { name: "get_file_outline", arguments: { path: "src/large_multiline.py", limit: 10, offset: 6495 } },
+      { name: "read_code_range", arguments: { path: "src/large_multiline.py", start: 13001, end: 13003 } },
+      { name: "read_code_range", arguments: { path: "src/huge.py", start: 1, end: 2 } },
+      { name: "get_file_outline", arguments: { path: "src/over_mib.ts" } },
     ]);
 
     for (const idx of [2, 3]) {
       const ctx = JSON.parse(responses[idx].result.content[0].text);
       assert.ok(ctx.code.some(c => c.symbol === "helloWorld"), "small.ts should still work");
+      assert.ok(ctx.code.some(c => c.path === "src/large_multiline.py" && c.symbol === "APIRouter"), `Expected 280 KiB multi-line Python APIRouter to be indexed, got ${JSON.stringify(ctx.code.map(c => `${c.path}#${c.symbol}`))}`);
       assert.ok(Array.isArray(ctx.skippedFiles), "skippedFiles array must be present");
-      const huge = ctx.skippedFiles.find(s => s.path === "src/huge.py");
+      const hugeLine = ctx.skippedFiles.find(s => s.path === "src/huge.py");
+      const overMib = ctx.skippedFiles.find(s => s.path === "src/over_mib.ts");
       const missing = ctx.skippedFiles.find(s => s.path === "src/missing.ts");
-      assert.ok(huge && /256 KiB/i.test(huge.reason), `Expected 256 KiB skip reason, got ${JSON.stringify(ctx.skippedFiles)}`);
+      assert.ok(hugeLine && /16 KiB/i.test(hugeLine.reason), `Expected 16 KiB line limit skip reason, got ${JSON.stringify(ctx.skippedFiles)}`);
+      assert.ok(overMib && /1 MiB/i.test(overMib.reason), `Expected 1 MiB limit skip reason, got ${JSON.stringify(ctx.skippedFiles)}`);
       assert.ok(missing && /missing/i.test(missing.reason), `Expected missing reason, got ${JSON.stringify(ctx.skippedFiles)}`);
       assert.ok(!missing.reason.includes(dir), "Skip reason must not expose host temp directory path");
     }
+    assert.equal(responses[4].result.isError, undefined, "280 KiB multi-line file outline must succeed");
+    const outline = JSON.parse(responses[4].result.content[0].text);
+    assert.ok(outline.totalSymbols >= 6500, `Expected full outline of 280 KiB multi-line file, got ${outline.totalSymbols}`);
+    assert.equal(responses[5].result.isError, undefined, "280 KiB multi-line read_code_range must succeed");
+    assert.match(JSON.parse(responses[5].result.content[0].text).text, /class APIRouter/);
+    assert.equal(responses[6].result.isError, true, "Single-line > 16 KiB file read_code_range must fail");
+    assert.equal(responses[7].result.isError, true, "> 1 MiB file get_file_outline must fail");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -670,5 +693,355 @@ test("Before Part B #2b: code & catalog cache invalidates when a catalogued file
   } finally {
     try { child?.stdin.end(); child?.kill(); } catch {}
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Item 1a: initialize sends server instructions, tools carry readOnlyHint annotations, and MCP JSON is compact", async () => {
+  const responses = await runMcpSession(QUICKSTART_DIR, [
+    { name: "get_project_context", arguments: { query: "Where is calculateBudget?" } },
+    { name: "get_file_outline", arguments: { path: "src/calc.py" } },
+    { name: "read_code_range", arguments: { path: "src/service.ts", start: 1, end: 10 } },
+  ]);
+
+  const initRes = responses[0].result;
+  assert.ok(typeof initRes.instructions === "string" && initRes.instructions.length > 20, "Server must emit initialize instructions");
+  assert.match(initRes.instructions, /get_project_context/);
+  assert.match(initRes.instructions, /get_file_outline/);
+
+  const tools = responses[1].result.tools;
+  for (const t of tools) {
+    assert.equal(t.annotations?.readOnlyHint, true, `${t.name} must advertise readOnlyHint: true`);
+    assert.equal(t.annotations?.openWorldHint, false, `${t.name} must advertise openWorldHint: false`);
+  }
+  const totalSchemaChars = JSON.stringify(tools).length + initRes.instructions.length;
+  assert.ok(totalSchemaChars <= 1450, `Expected compact schema + instructions <= 1450 chars, got ${totalSchemaChars}`);
+
+  for (const idx of [2, 3, 4]) {
+    const raw = responses[idx].result.content[0].text;
+    assert.ok(!raw.includes("\n  \""), `MCP response ${idx} must use compact JSON without pretty indentation`);
+  }
+  const ctx = JSON.parse(responses[2].result.content[0].text);
+  assert.equal(ctx.omitted, undefined, "Empty omitted array should be omitted from compact response");
+});
+
+test("Item 1b: body/JSDoc indexing, stemming, and IDF weighting find exact target without noisy verb/property ties", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mcp-item1-search-"));
+  try {
+    mkdirSync(join(dir, "src/security"), { recursive: true });
+    mkdirSync(join(dir, "src/cache"), { recursive: true });
+    mkdirSync(join(dir, "src/other"), { recursive: true });
+    writeFileSync(join(dir, "PROJECT.md"), "---\nschema: \"project-records/v1\"\nkind: \"project\"\nid: \"item1-search\"\n---\n# Item1 Search\n");
+
+    writeFileSync(join(dir, "src/security/scanner.js"), [
+      "/**",
+      " * Scan signatures for secrets.",
+      " */",
+      "export function scan(sigs, filePath) {",
+      "  for (const p of PATTERNS) {",
+      "    if (p.textOnly) continue;",
+      "    return `[REDACTED - ${p.name}]`;",
+      "  }",
+      "  return { safe: sigs };",
+      "}",
+    ].join("\n") + "\n");
+
+    writeFileSync(join(dir, "src/cache/sig-cache.js"), [
+      "/**",
+      " * Discard the signature cache on version mismatch and prune missing files.",
+      " */",
+      "export function loadCache(cwd, ver, map) {",
+      "  if (ver !== '1') return new Map();",
+      "  return map.get('entries');",
+      "}",
+      "export function pruneMissing(cache) {",
+      "  for (const key of cache.keys()) cache.delete(key);",
+      "}",
+    ].join("\n") + "\n");
+
+    writeFileSync(join(dir, "src/core.ts"), [
+      "export class Ky { run() { return 1; } }",
+      "export function createClient() { return new Ky(); }",
+      "export function retry(fn) { return fn(); }",
+      "export function calculateRetryTimingDelay(n) { return n * 2; }",
+    ].join("\n") + "\n");
+
+    // Confounders matching common words ("scan", "skip", "get", "start", "stop")
+    writeFileSync(join(dir, "src/other/noise.js"), [
+      "export function scan(x) { return x; }",
+      "export function skip(x) { return x; }",
+      "export function get(url) { return url; }",
+      "export function start() { return 1; }",
+      "export function stop() { return 0; }",
+    ].join("\n") + "\n");
+
+    writeFileSync(join(dir, "knowledge-project.json"), JSON.stringify({
+      schema: "knowledge-project/v1",
+      projectId: "item1-search",
+      codeFiles: [
+        "src/security/scanner.js",
+        "src/cache/sig-cache.js",
+        "src/core.ts",
+        "src/other/noise.js",
+      ],
+    }));
+
+    const responses = await runMcpSession(dir, [
+      { name: "get_project_context", arguments: { query: "What placeholder does scan emit when it detects a secret, and why does it skip textOnly patterns?" } },
+      { name: "get_project_context", arguments: { query: "When is the signature cache discarded, and why does deleting missing entries remove stale keys?" } },
+      { name: "get_project_context", arguments: { query: "Where is Ky class or createClient and how does retry work?" } },
+    ]);
+
+    const t1 = JSON.parse(responses[2].result.content[0].text);
+    assert.ok(
+      t1.code.some(c => c.path === "src/security/scanner.js" && c.symbol === "scan"),
+      `Expected scanner.js#scan in T1, got ${JSON.stringify(t1.code.map(c => `${c.path}#${c.symbol}`))}`,
+    );
+    assert.ok(
+      !t1.code.some(c => c.path === "src/other/noise.js" && c.symbol === "skip"),
+      `Did not expect unrelated noise.js#skip in T1, got ${JSON.stringify(t1.code.map(c => `${c.path}#${c.symbol}`))}`,
+    );
+
+    const t5 = JSON.parse(responses[3].result.content[0].text);
+    assert.ok(
+      t5.code.some(c => c.path === "src/cache/sig-cache.js" && (c.symbol === "loadCache" || c.symbol === "pruneMissing")),
+      `Expected sig-cache.js functions in T5, got ${JSON.stringify(t5.code.map(c => `${c.path}#${c.symbol}`))}`,
+    );
+    assert.ok(
+      !t5.code.some(c => c.path === "src/other/noise.js" && c.symbol === "get"),
+      `Must not pull unrelated noise.js#get via map.get(), got ${JSON.stringify(t5.code.map(c => `${c.path}#${c.symbol}`))}`,
+    );
+
+    const shortSym = JSON.parse(responses[4].result.content[0].text);
+    const shortSyms = shortSym.code.map(c => c.symbol);
+    assert.ok(shortSyms.includes("Ky"), `Expected short PascalCase Ky class, got ${JSON.stringify(shortSyms)}`);
+    assert.ok(shortSyms.includes("retry"), `Expected explicit 5-char retry symbol, got ${JSON.stringify(shortSyms)}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Item 2: enclosing block dedup, exact-anchor priority over Step 4 callees, and case-sensitive exact tiebreak", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mcp-item2-rank-"));
+  try {
+    mkdirSync(join(dir, "src"), { recursive: true });
+    writeFileSync(join(dir, "PROJECT.md"), "---\nschema: \"project-records/v1\"\nkind: \"project\"\nid: \"item2-rank\"\n---\n# Item2\n");
+
+    writeFileSync(join(dir, "src/smart-router.ts"), [
+      "export class SmartRouter {",
+      "  private routes: string[] = [];",
+      "  match(method: string, path: string) {",
+      "    return this.routes.find(r => r === `${method}:${path}`);",
+      "  }",
+      "  add(method: string, path: string) {",
+      "    this.routes.push(`${method}:${path}`);",
+      "  }",
+      "}",
+    ].join("\n") + "\n");
+
+    writeFileSync(join(dir, "src/gin.go"), [
+      "package gin",
+      "type Engine struct { trees int }",
+      "func New() *Engine { return newEngineConfig(1) }",
+      "func (e *Engine) ServeHTTP(w int, req int) {",
+      "  helperOne(w)",
+      "  helperTwo(req)",
+      "  helperThree(w + req)",
+      "}",
+      "func helperOne(x int) int { return x + 1 }",
+      "func helperTwo(x int) int { return x + 2 }",
+      "func helperThree(x int) int { return x + 3 }",
+    ].join("\n") + "\n");
+
+    writeFileSync(join(dir, "src/other.go"), [
+      "package gin",
+      "func New() int { return 0 }",
+    ].join("\n") + "\n");
+
+    writeFileSync(join(dir, "src/routergroup.go"), [
+      "package gin",
+      "type RouterGroup struct { base string }",
+      "func (g *RouterGroup) Handle(method string, path string) { g.addRoute(method, path) }",
+      "func (g *RouterGroup) addRoute(method string, path string) { _ = method + path }",
+    ].join("\n") + "\n");
+
+    writeFileSync(join(dir, "src/internal_handler.go"), [
+      "package gin",
+      "func handle(method string) string { return method }",
+    ].join("\n") + "\n");
+
+    writeFileSync(join(dir, "knowledge-project.json"), JSON.stringify({
+      schema: "knowledge-project/v1",
+      projectId: "item2-rank",
+      codeFiles: [
+        "src/smart-router.ts",
+        "src/gin.go",
+        "src/other.go",
+        "src/routergroup.go",
+        "src/internal_handler.go",
+      ],
+    }));
+
+    const responses = await runMcpSession(dir, [
+      { name: "get_project_context", arguments: { query: "How does SmartRouter match routes?" } },
+      { name: "get_project_context", arguments: { query: "Where is Engine or ServeHTTP or New in gin?" } },
+      { name: "get_project_context", arguments: { query: "Where is RouterGroup Handle or addRoute?" } },
+    ]);
+
+    const hono = JSON.parse(responses[2].result.content[0].text);
+    const smartBlocks = hono.code.filter(c => c.path === "src/smart-router.ts");
+    assert.equal(smartBlocks.length, 1, `Expected SmartRouter without duplicate nested match block, got ${JSON.stringify(smartBlocks.map(c => c.symbol))}`);
+    assert.equal(smartBlocks[0].symbol, "SmartRouter");
+
+    const ginEngine = JSON.parse(responses[3].result.content[0].text);
+    const engineSyms = ginEngine.code.map(c => `${c.path}#${c.symbol}`);
+    assert.ok(engineSyms.includes("src/gin.go#Engine"), `Expected src/gin.go#Engine, got ${JSON.stringify(engineSyms)}`);
+    assert.ok(engineSyms.includes("src/gin.go#ServeHTTP"), `Expected src/gin.go#ServeHTTP, got ${JSON.stringify(engineSyms)}`);
+    assert.ok(engineSyms.includes("src/gin.go#New"), `Expected explicit New not starved by Step 4 callees or other.go#New, got ${JSON.stringify(engineSyms)}`);
+
+    const ginRouter = JSON.parse(responses[4].result.content[0].text);
+    const routerSyms = ginRouter.code.map(c => c.symbol);
+    assert.ok(routerSyms.includes("Handle"), `Expected case-exact Handle to beat lowercase handle, got ${JSON.stringify(routerSyms)}`);
+    const handleIdx = routerSyms.indexOf("Handle");
+    const lowerIdx = routerSyms.indexOf("handle");
+    assert.ok(lowerIdx === -1 || handleIdx < lowerIdx, `Expected Handle (${handleIdx}) ahead of handle (${lowerIdx})`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Item 3a-1: pk-mcp CLI subcommands (--help, context, outline, range, drift) and clean non-zero error exit", () => {
+  const helpOut = execFileSync("node", [CLI_DIST, "--help"], { encoding: "utf8" });
+  assert.match(helpOut, /pk-mcp/);
+  assert.match(helpOut, /\bcontext\b/);
+  assert.match(helpOut, /\boutline\b/);
+  assert.match(helpOut, /\brange\b/);
+  assert.match(helpOut, /\bdrift\b/);
+
+  const ctx = JSON.parse(execFileSync("node", [CLI_DIST, "context", "--project", QUICKSTART_DIR, "--query", "Where is calculateBudget?"], { encoding: "utf8" }));
+  assert.ok(ctx.code.some(c => c.symbol === "calculateBudget"), "CLI context must return calculateBudget");
+
+  const outline = JSON.parse(execFileSync("node", [CLI_DIST, "outline", "--project", "bench/fixtures/tsx-app", "src/WidgetCard.tsx"], { encoding: "utf8" }));
+  assert.ok(outline.symbols.some(s => s.symbol === "WidgetCard"), "CLI outline must list WidgetCard");
+
+  const range = JSON.parse(execFileSync("node", [CLI_DIST, "range", "src/WidgetCard.tsx", "15", "30", "--project", "bench/fixtures/tsx-app"], { encoding: "utf8" }));
+  assert.match(range.text, /handleIncrement/);
+
+  const drift = JSON.parse(execFileSync("node", [CLI_DIST, "drift", "--root", QUICKSTART_DIR, "--strict"], { encoding: "utf8" }));
+  assert.equal(drift.valid, true);
+
+  for (const badArgs of [["unknown-cmd"], ["context", "--project", QUICKSTART_DIR], ["range", "src/WidgetCard.tsx", "1", "260", "--project", "bench/fixtures/tsx-app"]]) {
+    let failedCleanly = false;
+    try {
+      execFileSync("node", [CLI_DIST, ...badArgs], { encoding: "utf8", stdio: "pipe" });
+    } catch (err) {
+      failedCleanly = err.status === 1 && !/^\s+at\s+/m.test(err.stderr ?? "");
+      assert.ok(err.status === 1, `Expected exit 1 for ${badArgs.join(" ")}, got ${err.status}`);
+      assert.ok(!/^\s+at\s+/m.test(err.stderr ?? ""), `Expected clean CLI error without stack trace, got:\n${err.stderr}`);
+    }
+    assert.ok(failedCleanly, `Expected failure for ${badArgs.join(" ")}`);
+  }
+});
+
+test("Item 3a-2: client-bench harness schedules balanced alternating arms, blinds outputs, summarizes stats, and runs --dry-run at $0 cost", async () => {
+  const mod = await import("../bench/client-bench.mjs");
+  const schedule = mod.buildRunSchedule(5, 3);
+  assert.equal(schedule.length, 30);
+  const byArm = { without_pk_mcp: 0, with_pk_mcp: 0 };
+  const byTaskArm = new Map();
+  for (const r of schedule) {
+    byArm[r.arm]++;
+    const key = `T${r.task}:${r.arm}`;
+    byTaskArm.set(key, (byTaskArm.get(key) ?? 0) + 1);
+  }
+  assert.equal(byArm.without_pk_mcp, 15);
+  assert.equal(byArm.with_pk_mcp, 15);
+  for (let t = 1; t <= 5; t++) {
+    assert.equal(byTaskArm.get(`T${t}:without_pk_mcp`), 3);
+    assert.equal(byTaskArm.get(`T${t}:with_pk_mcp`), 3);
+  }
+  // R1 and R2 reverse starting arm for every task
+  for (let t = 1; t <= 5; t++) {
+    const r1First = schedule.find(s => s.task === t && s.repeat === 1 && s.firstInPair)?.arm;
+    const r2First = schedule.find(s => s.task === t && s.repeat === 2 && s.firstInPair)?.arm;
+    assert.notEqual(r1First, r2First, `Repeat 1 and Repeat 2 must alternate starting arm on Task ${t}`);
+  }
+
+  const blind = mod.formatBlindedAnswer(3, "Daemon checks PID with signal 0.");
+  assert.equal(blind, "Task: 3\n\nDaemon checks PID with signal 0.\n");
+
+  const stats = mod.summarizeArmRuns([
+    {
+      arm: "with_pk_mcp",
+      status: "success",
+      retried: false,
+      pkMcpCalls: 2,
+      inputTokens: 10,
+      cacheWriteTokens: 100,
+      cacheReadTokens: 1000,
+      outputTokens: 50,
+      toolCalls: 3,
+      costUsd: 0.025,
+    },
+    {
+      arm: "with_pk_mcp",
+      status: "failed",
+      retried: true,
+      pkMcpCalls: 0,
+      inputTokens: 5,
+      cacheWriteTokens: 20,
+      cacheReadTokens: 200,
+      outputTokens: 10,
+      toolCalls: 1,
+      costUsd: 0.005,
+    },
+  ]);
+  assert.equal(stats.totalRuns, 2);
+  assert.equal(stats.succeeded, 1);
+  assert.equal(stats.failed, 1);
+  assert.equal(stats.retried, 1);
+  assert.equal(stats.pkMcpUsedRuns, 1);
+  assert.equal(stats.totalInputTokens, 1335);
+  assert.equal(stats.outputTokens, 60);
+
+  const metricsMd = mod.formatClientMetricsMarkdown({
+    generatedAt: "2026-11-27T00:00:00Z",
+    model: "claude-sonnet-5-5",
+    toolMode: "inline",
+    byArm: { without_pk_mcp: stats, with_pk_mcp: stats },
+    runs: [{ runIndex: 1, task: 1, repeat: 1, arm: "with_pk_mcp", status: "success", retried: false }],
+  });
+  assert.match(metricsMd, /- None \(`0` failed\/retried attempts\)\./);
+
+  // Dry-run against a minimal temp repo must scrub excluded context files and verify pk-mcp health with 0 LLM calls
+  const repoDir = mkdtempSync(join(tmpdir(), "mcp-client-bench-repo-"));
+  const outRoot = mkdtempSync(join(tmpdir(), "mcp-client-bench-out-"));
+  try {
+    mkdirSync(join(repoDir, "src"), { recursive: true });
+    mkdirSync(join(repoDir, ".context"), { recursive: true });
+    writeFileSync(join(repoDir, "src/index.js"), "export function scan(input) { return '[REDACTED]'; }\n");
+    writeFileSync(join(repoDir, "AGENTS.md"), "Strip me in both arms\n");
+    writeFileSync(join(repoDir, "CONTRIBUTORS.md"), "Strip me too\n");
+    writeFileSync(join(repoDir, ".context/sig-index.json"), "{}\n");
+
+    const dryJson = JSON.parse(execFileSync("node", [
+      "bench/client-bench.mjs",
+      "--dry-run",
+      "--repo", repoDir,
+      "--source-roots", "src",
+      "--run-id", "unit-dry",
+      "--out-dir", outRoot,
+      "--tool-mode", "inline",
+    ], { encoding: "utf8" }));
+
+    assert.equal(dryJson.mode, "dry-run");
+    assert.equal(dryJson.executedModelCalls, 0);
+    assert.equal(dryJson.toolMode, "inline");
+    assert.equal(dryJson.mcpEnv.ENABLE_TOOL_SEARCH, "false");
+    assert.ok(dryJson.scratchVerify.ok, "Scratch pk-mcp verification must pass");
+    assert.equal(dryJson.scratchVerify.strippedPresent.length, 0, `Expected AGENTS/CONTRIBUTORS/.context stripped, got ${JSON.stringify(dryJson.scratchVerify.strippedPresent)}`);
+    assert.ok(!existsSync(join(outRoot, "unit-dry/mapping-and-metrics.json")), "dry-run must not fake run metrics");
+  } finally {
+    rmSync(repoDir, { recursive: true, force: true });
+    rmSync(outRoot, { recursive: true, force: true });
   }
 });

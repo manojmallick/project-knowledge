@@ -1,7 +1,19 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync, type Stats } from "node:fs";
 import { isAbsolute, posix, resolve, sep } from "node:path";
-import { getFileAst, lookupExactSymbolFiles, queryCandidateFiles, sha256, tokenizeText, type SymbolEntry } from "./ast.js";
+import {
+  getFileAst,
+  getIndexedFileCount,
+  getTokenFileFreq,
+  lookupExactSymbolFiles,
+  MAX_CODE_FILE_BYTES,
+  MAX_CODE_LINE_BYTES,
+  queryCandidateFiles,
+  sha256,
+  tokenizeText,
+  validateCodeFileContent,
+  type SymbolEntry,
+} from "./ast.js";
 
 export interface RecordDoc {
   path: string;
@@ -21,7 +33,7 @@ export interface CodeBlock {
   end: number;
   text: string;
   completeSymbol: true;
-  directCalls: string[];
+  directCalls?: string[];
 }
 
 export interface OutlinePreview {
@@ -37,8 +49,12 @@ export interface OutlinePreview {
 }
 
 const MAX_FILE_BYTES = 256 * 1024;
+const CODE_EXTENSIONS = new Set([
+  ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs",
+  ".py", ".go", ".rs", ".java", ".c", ".h", ".cpp", ".sh", ".bash",
+]);
 
-export function safeLocalFile(root: string, relPath: string): string {
+function resolveVerifiedLocalPath(root: string, relPath: string): { abs: string; st: Stats } {
   const realRoot = realpathSync(root);
   if (
     !relPath ||
@@ -58,7 +74,18 @@ export function safeLocalFile(root: string, relPath: string): string {
   }
   const st = lstatSync(abs);
   if (!st.isFile()) throw new Error(`Not a file: ${relPath}`);
+  return { abs, st };
+}
+
+export function safeLocalFile(root: string, relPath: string): string {
+  const { abs, st } = resolveVerifiedLocalPath(root, relPath);
   if (st.size > MAX_FILE_BYTES) throw new Error(`File exceeds 256 KiB limit: ${relPath}`);
+  return abs;
+}
+
+export function safeLocalCodeFile(root: string, relPath: string): string {
+  const { abs, st } = resolveVerifiedLocalPath(root, relPath);
+  validateCodeFileContent(abs, relPath, st, true);
   return abs;
 }
 
@@ -70,8 +97,8 @@ export function resolveCatalogFile(root: string, relPath: string): string {
     records?: { path: string }[];
     evidenceFiles?: string[];
   };
-  const allowed = new Set<string>(["PROJECT.md"]);
-  for (const f of catalog.codeFiles ?? []) allowed.add(f);
+  const codeSet = new Set<string>(catalog.codeFiles ?? []);
+  const allowed = new Set<string>(["PROJECT.md", ...codeSet]);
   for (const r of catalog.records ?? []) {
     if (r.path) allowed.add(r.path);
   }
@@ -88,7 +115,7 @@ export function resolveCatalogFile(root: string, relPath: string): string {
   if (!allowed.has(relPath) && !/^docs\/project\/decisions\/[A-Za-z0-9_.-]+\.md$/.test(relPath)) {
     throw new Error(`File is not in knowledge-project.json catalog: ${relPath}`);
   }
-  return safeLocalFile(realRoot, relPath);
+  return codeSet.has(relPath) ? safeLocalCodeFile(realRoot, relPath) : safeLocalFile(realRoot, relPath);
 }
 
 function tokenize(text: string): Set<string> {
@@ -96,6 +123,13 @@ function tokenize(text: string): Set<string> {
 }
 
 const SHORT_STOPWORDS = new Set(["or", "in", "on", "to", "is", "at", "as", "by", "of", "an", "if", "do", "go", "it", "be", "we", "no"]);
+
+const COMMON_PROSE_SYMBOLS = new Set([
+  "get", "set", "has", "add", "put", "run", "skip", "scan", "stop", "start",
+  "init", "open", "close", "read", "write", "send", "next", "done", "find",
+  "check", "make", "keep", "work", "used", "load", "save", "emit", "call",
+  "list", "show", "test", "fail", "pass", "copy", "move", "sort", "trim",
+]);
 
 function unquoteScalar(raw: string): string {
   const t = raw.trim();
@@ -337,7 +371,8 @@ function checkRecordStaleness(root: string, text: string, dirtyFiles: Set<string
       const p = (ref as Record<string, unknown>).path as string;
       const expectedHash = (ref as Record<string, unknown>).verified_hash;
       try {
-        const abs = safeLocalFile(root, p);
+        const ext = posix.extname(p).toLowerCase();
+        const abs = CODE_EXTENSIONS.has(ext) ? safeLocalCodeFile(root, p) : safeLocalFile(root, p);
         if (typeof expectedHash !== "string" || !/^[0-9a-f]{8,}$/i.test(expectedHash)) {
           reasons.push(`short or missing verified_hash for ${p} (require >= 8 hex chars)`);
         } else {
@@ -419,7 +454,7 @@ function formatCatalogSkipReason(relPath: string, err: unknown): string {
   const code = (err as NodeJS.ErrnoException | undefined)?.code;
   if (code === "ENOENT") return `Missing catalogued file: ${relPath}`;
   if (code === "EACCES" || code === "EPERM") return `Unreadable catalogued file: ${relPath}`;
-  if (err instanceof Error && /^(?:Unsafe relative path|Path escapes project root|Symlink not supported|Not a file|File exceeds 256 KiB limit): /.test(err.message)) {
+  if (err instanceof Error && /^(?:Unsafe relative path|Path escapes project root|Symlink not supported|Not a file|File exceeds (?:256 KiB|1 MiB) limit|Line exceeds 16 KiB limit|Binary file not supported): /.test(err.message)) {
     return err.message;
   }
   return `Skipped catalogued file (${code ?? "error"}): ${relPath}`;
@@ -508,7 +543,8 @@ function getVerifiedCodeFiles(
       const st = lstatSync(entry.abs);
       if (st.isSymbolicLink()) throw new Error(`Symlink not supported: ${entry.rel}`);
       if (!st.isFile()) throw new Error(`Not a file: ${entry.rel}`);
-      if (st.size > MAX_FILE_BYTES) throw new Error(`File exceeds 256 KiB limit: ${entry.rel}`);
+      if (st.size > MAX_CODE_FILE_BYTES) throw new Error(`File exceeds 1 MiB limit: ${entry.rel}`);
+      if (st.size > MAX_CODE_LINE_BYTES) validateCodeFileContent(entry.abs, entry.rel, st, false);
       files.push({ rel: entry.rel, abs: entry.abs, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, size: st.size });
     } catch (err) {
       skipped.push({ path: entry.rel, reason: formatCatalogSkipReason(entry.rel, err) });
@@ -639,13 +675,18 @@ export async function buildProjectContext(
   const selectedDocs: RecordDoc[] = [];
   const entryDoc = docs.find(d => d.path === "PROJECT.md");
   if (entryDoc) selectedDocs.push(entryDoc);
+  const topDocScore = rankedDocs[0]?.score ?? 0;
   for (const item of rankedDocs.slice(0, 3)) {
-    if (item.score > 0 || task === "facts" || task === "maintenance") selectedDocs.push(item.doc);
+    if (topDocScore >= 4) {
+      if (item.doc.stale || item.score >= Math.max(2, topDocScore * 0.4)) selectedDocs.push(item.doc);
+    } else if (item.doc.stale || item.score > 0 || task === "facts" || task === "maintenance") {
+      selectedDocs.push(item.doc);
+    }
   }
 
   // 2. O(k) Inverted-index symbol lookup across ALL cataloged files (no 64-file cap!)
   const codeFiles = catalog.codeFiles ?? [];
-  const symbolCandidates: { file: string; entry: SymbolEntry; score: number; abs: string }[] = [];
+  const symbolCandidates: { file: string; entry: SymbolEntry; score: number; rankScore: number; abs: string; exactBonus: number }[] = [];
   const runCodeSearch = task === "behavior" || task === "maintenance" || qTokens.size >= 2;
   const verifiedCatalog = getVerifiedCodeFiles(preparedCatalog);
   const resolvedFiles = runCodeSearch ? verifiedCatalog.files : [];
@@ -653,36 +694,83 @@ export async function buildProjectContext(
 
   if (runCodeSearch) {
     const queryWords = new Set(query.toLowerCase().match(/[a-z0-9_]+/g) ?? []);
+    const queryRawWords = new Set(query.match(/[a-zA-Z0-9_]+/g) ?? []);
     const qTokArr = [...qTokens];
+    const queryCallSet = new Set([...query.matchAll(/\b([a-zA-Z_][a-zA-Z0-9_]*)\s*\(/g)].map(m => m[1].toLowerCase()));
     const { candidates, skipped: runtimeSkipped } = await queryCandidateFiles(realRoot, resolvedFiles, qTokens, query);
     for (const s of runtimeSkipped) skippedByPath.set(s.path, s.reason);
+    const indexedCount = Math.max(1, getIndexedFileCount(realRoot));
+    const tokenIdf = new Map<string, number>();
+    for (const t of qTokArr) {
+      const df = getTokenFileFreq(realRoot, t);
+      tokenIdf.set(t, df > 0 ? Math.log(1 + indexedCount / (1 + df)) : 0);
+    }
+
     for (const { rel, abs, ast } of candidates) {
       const pathTokenSet = ast.pathTokenSet;
       for (const sym of ast.symbols) {
         const symLower = sym.symbol.toLowerCase();
         const allowExact = sym.symbol.length >= 3 || (sym.symbol.length === 2 && !SHORT_STOPWORDS.has(symLower));
         let exactMatch = false;
+        let exactCase = false;
         if (allowExact) {
           if (queryWords.has(symLower)) {
             exactMatch = true;
+            exactCase = queryRawWords.has(sym.symbol);
           } else if (symLower.includes(".")) {
             const escaped = sym.symbol.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
             exactMatch = new RegExp(`(?<![a-zA-Z0-9_])${escaped}(?![a-zA-Z0-9_])`, "i").test(query);
+            if (exactMatch) {
+              exactCase = new RegExp(`(?<![a-zA-Z0-9_])${escaped}(?![a-zA-Z0-9_])`).test(query);
+            }
           }
         }
-        if (sym.parent && !exactMatch) continue; // Nested methods surface unless explicitly queried
         const symTokenList = sym.tokens ?? tokenizeText(sym.symbol);
-        let overlap = 0;
+        const symTokenSet = new Set(symTokenList);
+        const bodyTokenSet = new Set(sym.bodyTokens ?? []);
+        let symMatched = 0;
+        let pathMatched = 0;
+        let bodyMatched = 0;
+        let symScore = 0;
+        let pathScore = 0;
+        let bodyScore = 0;
+        let matchedConcepts = 0;
+
         for (const t of qTokArr) {
-          if (pathTokenSet.has(t) || symTokenList.includes(t)) overlap++;
+          const idf = tokenIdf.get(t) ?? 0;
+          const inSym = symTokenSet.has(t);
+          const inPath = pathTokenSet.has(t);
+          const inBody = bodyTokenSet.has(t);
+          if (inSym) {
+            symMatched++;
+            symScore += 3 * idf;
+          }
+          if (inPath) {
+            pathMatched++;
+            pathScore += 2 * idf;
+          }
+          if (inBody) {
+            bodyMatched++;
+            bodyScore += 1.4 * idf;
+          }
+          if (inSym || inPath || inBody) matchedConcepts++;
         }
-        const score = (exactMatch ? 10 : 0) + overlap;
-        if (score >= 2 || exactMatch) {
-          symbolCandidates.push({ file: rel, entry: sym, score, abs });
+
+        if (sym.parent && !exactMatch) continue; // Nested methods surface unless explicitly named
+        const isSpecificIdent =
+          /^[A-Z]/.test(sym.symbol) ||
+          /[_A-Z.]/.test(sym.symbol.slice(1)) ||
+          queryCallSet.has(symLower) ||
+          (sym.symbol.length >= 5 && !COMMON_PROSE_SYMBOLS.has(symLower));
+        const exactBonus = exactMatch ? (isSpecificIdent ? 12 : bodyMatched + pathMatched > 0 ? 4 : 1.5) : 0;
+        const score = exactBonus + symScore + pathScore + bodyScore;
+        const rankScore = score + (exactMatch && exactCase ? (isSpecificIdent ? 8 : 1) : 0);
+        if ((exactMatch && exactBonus >= 10) || matchedConcepts >= 2 || (qTokArr.length <= 1 && matchedConcepts >= 1 && score >= 1)) {
+          symbolCandidates.push({ file: rel, entry: sym, score, rankScore, abs, exactBonus });
         }
       }
     }
-    symbolCandidates.sort((a, b) => b.score - a.score || a.file.localeCompare(b.file) || a.entry.start - b.entry.start);
+    symbolCandidates.sort((a, b) => b.rankScore - a.rankScore || b.score - a.score || a.file.localeCompare(b.file) || a.entry.start - b.entry.start);
   }
 
   // 3. Package bounded records + complete code bodies + outlines for oversized symbols
@@ -724,23 +812,56 @@ export async function buildProjectContext(
   const maxOutlines = 2;
   const maxOutlineChars = 3500;
 
-  for (const cand of symbolCandidates.slice(0, maxSymbols)) {
+  const topCand = symbolCandidates[0];
+  const filteredCandidates = topCand
+    ? symbolCandidates.filter(c =>
+        c.exactBonus >= 10 ||
+        c.score >= topCand.score * (topCand.exactBonus >= 10 ? 0.55 : 0.5),
+      )
+    : [];
+
+  const chosenCands = new Set<string>();
+  const isEnclosedByAddedBlock = (file: string, start: number, end: number) =>
+    codeBlocks.some(b => b.path === file && b.start <= start && end <= b.end);
+
+  const distinctExactCands: typeof filteredCandidates = [];
+  const seenExactLower = new Set<string>();
+  for (const cand of filteredCandidates) {
+    if (cand.exactBonus < 10) continue;
+    const symLower = cand.entry.symbol.toLowerCase();
+    if (seenExactLower.has(symLower)) continue;
+    seenExactLower.add(symLower);
+    distinctExactCands.push(cand);
+  }
+  const distinctExactSet = new Set(distinctExactCands);
+  const orderedPrimary = [...distinctExactCands, ...filteredCandidates.filter(c => !distinctExactSet.has(c))];
+  const primaryCap =
+    filteredCandidates.length > 0 && (filteredCandidates[0].entry.calls.length > 0 || filteredCandidates[1]?.entry.calls.length > 0)
+      ? Math.max(Math.min(3, maxSymbols), Math.min(maxSymbols, distinctExactCands.length))
+      : maxSymbols;
+
+  const appendPrimaryCand = async (cand: (typeof filteredCandidates)[number]) => {
+    const candKey = `${cand.file}#${cand.entry.symbol}:${cand.entry.start}`;
+    if (chosenCands.has(candKey)) return;
+    chosenCands.add(candKey);
+    if (isEnclosedByAddedBlock(cand.file, cand.entry.start, cand.entry.end)) return;
+    if (codeBlocks.length >= maxSymbols && outlines.length >= maxOutlines) return;
     let lines: string[];
     try {
       lines = readFileSync(cand.abs, "utf8").split(/\r?\n/);
     } catch {
-      continue;
+      return;
     }
     const slice = lines.slice(cand.entry.start - 1, cand.entry.end).join("\n");
     const count = cand.entry.end - cand.entry.start + 1;
-    if (usedLines + count > maxTotalLines || usedChars + slice.length > maxTotalChars) {
+    if (codeBlocks.length >= maxSymbols || usedLines + count > maxTotalLines || usedChars + slice.length > maxTotalChars) {
       omitted.push(`${cand.file}#${cand.entry.symbol}:complete_body_exceeds_budget`);
       if (outlines.length < maxOutlines && usedOutlineChars < maxOutlineChars) {
         let ast;
         try {
           ast = await getFileAst(cand.abs, cand.file);
         } catch {
-          continue;
+          return;
         }
         const inner = ast.symbols
           .filter(s => s.parent === cand.entry.symbol)
@@ -766,7 +887,7 @@ export async function buildProjectContext(
           usedOutlineChars += estChars;
         }
       }
-      continue;
+      return;
     }
     usedLines += count;
     usedChars += slice.length;
@@ -779,59 +900,104 @@ export async function buildProjectContext(
       end: cand.entry.end,
       text: slice,
       completeSymbol: true,
-      directCalls: cand.entry.calls,
+      ...(cand.entry.calls.length ? { directCalls: cand.entry.calls } : {}),
     });
+  };
+
+  for (const cand of orderedPrimary.slice(0, primaryCap)) {
+    if (codeBlocks.length >= maxSymbols) break;
+    await appendPrimaryCand(cand);
   }
 
-  // 4. Cross-file callee resolution (bounded)
+  // 4. Cross-file / same-file callee resolution (prioritizing query-relevant & same-file callees)
+  const GENERIC_CALLEES = new Set([
+    "get", "set", "has", "add", "delete", "clear", "skip", "run", "log",
+    "start", "stop", "init", "open", "close", "read", "write", "send", "next",
+  ]);
   const chosenSet = new Set(codeBlocks.map(b => b.symbol));
+  const callerPaths = new Set(codeBlocks.map(b => b.path));
+  const callerDirs = new Set(codeBlocks.map(b => posix.dirname(b.path)));
   const neededCallees = new Set<string>();
   for (const b of codeBlocks) {
-    for (const callee of b.directCalls) {
-      if (!chosenSet.has(callee)) neededCallees.add(callee);
+    for (const callee of b.directCalls ?? []) {
+      if (chosenSet.has(callee) || callee.length <= 2) continue;
+      if (GENERIC_CALLEES.has(callee.toLowerCase())) continue;
+      neededCallees.add(callee);
     }
   }
   if (neededCallees.size > 0 && codeBlocks.length < maxSymbols) {
     const calleeFiles = lookupExactSymbolFiles(realRoot, neededCallees);
+    const calleeOptions: {
+      rel: string;
+      sym: SymbolEntry;
+      lines: string[];
+      relevance: number;
+    }[] = [];
+
     for (const rel of calleeFiles) {
-      if (codeBlocks.length >= maxSymbols || neededCallees.size === 0) break;
       let abs: string;
       let ast;
       let lines: string[];
       try {
-        abs = safeLocalFile(realRoot, rel);
+        abs = safeLocalCodeFile(realRoot, rel);
         ast = await getFileAst(abs, rel);
         lines = readFileSync(abs, "utf8").split(/\r?\n/);
       } catch {
         continue;
       }
+      const sameFile = callerPaths.has(rel);
+      const sameDir = callerDirs.has(posix.dirname(rel));
       for (const sym of ast.symbols) {
         if (sym.parent || !neededCallees.has(sym.symbol)) continue;
-        const slice = lines.slice(sym.start - 1, sym.end).join("\n");
-        const count = sym.end - sym.start + 1;
-        if (usedLines + count > maxTotalLines || usedChars + slice.length > maxTotalChars) {
-          omitted.push(`${rel}#${sym.symbol}:complete_body_exceeds_budget`);
-          neededCallees.delete(sym.symbol);
-          continue;
+        const bodySet = new Set([...(sym.tokens ?? []), ...(sym.bodyTokens ?? [])]);
+        let qHits = 0;
+        for (const t of qTokens) {
+          if (bodySet.has(t)) qHits++;
         }
-        usedLines += count;
-        usedChars += slice.length;
-        codeBlocks.push({
-          ref: `C${codeBlocks.length + 1}`,
-          path: rel,
-          symbol: sym.symbol,
-          kind: sym.kind,
-          start: sym.start,
-          end: sym.end,
-          text: slice,
-          completeSymbol: true,
-          directCalls: sym.calls,
-        });
-        chosenSet.add(sym.symbol);
-        neededCallees.delete(sym.symbol);
-        if (codeBlocks.length >= maxSymbols || neededCallees.size === 0) break;
+        const span = Math.min(20, sym.end - sym.start + 1);
+        const relevance = (sameFile ? 10 : sameDir ? 4 : 0) + qHits * 3 + span * 0.1;
+        calleeOptions.push({ rel, sym, lines, relevance });
       }
     }
+
+    calleeOptions.sort((a, b) => b.relevance - a.relevance || a.rel.localeCompare(b.rel) || a.sym.start - b.sym.start);
+
+    for (const opt of calleeOptions) {
+      if (codeBlocks.length >= maxSymbols || neededCallees.size === 0) break;
+      if (!neededCallees.has(opt.sym.symbol)) continue;
+      if (isEnclosedByAddedBlock(opt.rel, opt.sym.start, opt.sym.end)) {
+        neededCallees.delete(opt.sym.symbol);
+        continue;
+      }
+      const slice = opt.lines.slice(opt.sym.start - 1, opt.sym.end).join("\n");
+      const count = opt.sym.end - opt.sym.start + 1;
+      if (usedLines + count > maxTotalLines || usedChars + slice.length > maxTotalChars) {
+        omitted.push(`${opt.rel}#${opt.sym.symbol}:complete_body_exceeds_budget`);
+        neededCallees.delete(opt.sym.symbol);
+        continue;
+      }
+      usedLines += count;
+      usedChars += slice.length;
+      codeBlocks.push({
+        ref: `C${codeBlocks.length + 1}`,
+        path: opt.rel,
+        symbol: opt.sym.symbol,
+        kind: opt.sym.kind,
+        start: opt.sym.start,
+        end: opt.sym.end,
+        text: slice,
+        completeSymbol: true,
+        ...(opt.sym.calls.length ? { directCalls: opt.sym.calls } : {}),
+      });
+      chosenSet.add(opt.sym.symbol);
+      chosenCands.add(`${opt.rel}#${opt.sym.symbol}:${opt.sym.start}`);
+      neededCallees.delete(opt.sym.symbol);
+    }
+  }
+
+  for (const cand of orderedPrimary.slice(primaryCap)) {
+    if (codeBlocks.length >= maxSymbols) break;
+    await appendPrimaryCand(cand);
   }
 
   const evidenceAlerts: { id: string; path: string; status: "stale" | "failed" }[] = [];
@@ -909,13 +1075,12 @@ export async function buildProjectContext(
     ...(outlines.length ? { outlines } : {}),
     ...(evidenceAlerts.length ? { evidenceAlerts } : {}),
     ...(allSkipped.length ? { skippedFilesCount: allSkipped.length } : {}),
-    omitted,
   };
 
   let skippedFiles: SkippedCatalogFile[] = [];
   if (allSkipped.length > 0) {
     const reserveOmitted = allSkipped.length > MAX_SKIPPED_FILES ? 48 : 0;
-    const baseChars = JSON.stringify(basePayload, null, 2).length + reserveOmitted;
+    const baseChars = JSON.stringify({ ...basePayload, ...(omitted.length ? { omitted } : {}) }).length + reserveOmitted;
     const remainingBudgetChars = Math.max(0, maxTotalBudgetChars - baseChars);
     const charCap = Math.min(MAX_SKIPPED_CHARS, remainingBudgetChars);
 
@@ -932,6 +1097,6 @@ export async function buildProjectContext(
   return {
     ...basePayload,
     ...(allSkipped.length ? { skippedFiles } : {}),
-    omitted,
+    ...(omitted.length ? { omitted } : {}),
   };
 }

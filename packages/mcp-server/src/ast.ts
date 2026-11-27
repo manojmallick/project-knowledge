@@ -13,6 +13,7 @@ export interface SymbolEntry {
   parent?: string;
   calls: string[];
   tokens?: string[];
+  bodyTokens?: string[];
 }
 
 export interface FileAstCache {
@@ -35,18 +36,125 @@ export interface RepoSearchIndex {
   skippedFiles: Map<string, string>;
 }
 
-const MAX_INDEXABLE_BYTES = 256 * 1024;
+export const MAX_CODE_FILE_BYTES = 1024 * 1024;
+export const MAX_CODE_LINE_BYTES = 16 * 1024;
+
+const codeContentValidationCache = new Map<string, { mtimeMs: number; ctimeMs: number; size: number; error?: string }>();
+
+/** Reject binary files, files > 1 MiB, and minified/single-line blobs with lines > 16 KiB. */
+export function checkCodeContentLimits(raw: Buffer, relPath: string): void {
+  if (raw.length > MAX_CODE_FILE_BYTES) {
+    throw new Error(`File exceeds 1 MiB limit: ${relPath}`);
+  }
+  if (raw.includes(0)) {
+    throw new Error(`Binary file not supported: ${relPath}`);
+  }
+  if (raw.length > MAX_CODE_LINE_BYTES) {
+    let start = 0;
+    while (start < raw.length) {
+      const nl = raw.indexOf(10, start);
+      const end = nl === -1 ? raw.length : nl;
+      if (end - start > MAX_CODE_LINE_BYTES) {
+        throw new Error(`Line exceeds 16 KiB limit: ${relPath}`);
+      }
+      if (nl === -1) break;
+      start = nl + 1;
+    }
+  }
+}
+
+export function validateCodeFileContent(
+  absPath: string,
+  relPath: string,
+  st: { size: number; mtimeMs: number; ctimeMs: number },
+  alwaysCheckBinary: boolean,
+): void {
+  if (st.size > MAX_CODE_FILE_BYTES) {
+    throw new Error(`File exceeds 1 MiB limit: ${relPath}`);
+  }
+  if (!alwaysCheckBinary && st.size <= MAX_CODE_LINE_BYTES) return;
+  const cached = codeContentValidationCache.get(absPath);
+  if (cached && cached.mtimeMs === st.mtimeMs && cached.ctimeMs === st.ctimeMs && cached.size === st.size) {
+    if (cached.error) throw new Error(cached.error);
+    return;
+  }
+  let errorMsg: string | undefined;
+  try {
+    checkCodeContentLimits(readFileSync(absPath), relPath);
+  } catch (err) {
+    errorMsg = err instanceof Error ? err.message : String(err);
+  }
+  codeContentValidationCache.set(absPath, { mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, size: st.size, error: errorMsg });
+  if (errorMsg) throw new Error(errorMsg);
+}
 
 const repoIndexes = new Map<string, RepoSearchIndex>();
 
+const STOP_WORDS = new Set([
+  "the", "and", "for", "with", "from", "that", "this", "what", "where", "how",
+  "does", "when", "why", "which", "function", "method", "class", "symbol", "implemented", "work",
+]);
+
+function stemWord(w: string): string {
+  if (w.length < 5) return w;
+  if (w.endsWith("ies") && w.length >= 6) return w.slice(0, -3) + "y";
+  if (w.endsWith("ied") && w.length >= 6) return w.slice(0, -3) + "y";
+  if (w.endsWith("ing") && w.length >= 6) {
+    let base = w.slice(0, -3);
+    if (
+      base.length >= 4 &&
+      base[base.length - 1] === base[base.length - 2] &&
+      !/(?:ll|ss|ff|zz)$/.test(base)
+    ) {
+      base = base.slice(0, -1);
+    }
+    return base;
+  }
+  if (w.endsWith("ed") && w.length >= 6) {
+    let base = w.slice(0, -2);
+    if (
+      base.length >= 4 &&
+      base[base.length - 1] === base[base.length - 2] &&
+      !/(?:ll|ss|ff|zz)$/.test(base)
+    ) {
+      base = base.slice(0, -1);
+    }
+    return base;
+  }
+  if (w.endsWith("es") && w.length >= 6) return w.slice(0, -2);
+  if (w.endsWith("s") && !w.endsWith("ss") && w.length >= 5) return w.slice(0, -1);
+  if (w.endsWith("e") && !w.endsWith("ee") && w.length >= 5) return w.slice(0, -1);
+  return w;
+}
+
 export function tokenizeText(text: string): string[] {
   const spaced = text.replace(/([a-z0-9])([A-Z])/g, "$1 $2");
-  const stop = new Set([
-    "the", "and", "for", "with", "from", "that", "this", "what", "where", "how",
-    "does", "which", "function", "method", "class", "symbol", "implemented", "work",
-  ]);
-  return [...new Set((spaced.toLowerCase().match(/[a-z0-9]+/g) ?? []).filter(w => w.length > 2 && !stop.has(w)))];
+  const out = new Set<string>();
+  for (const w of spaced.toLowerCase().match(/[a-z0-9]+/g) ?? []) {
+    if (w.length <= 2 || STOP_WORDS.has(w)) continue;
+    out.add(w);
+    const stem = stemWord(w);
+    if (stem.length > 2 && stem !== w && !STOP_WORDS.has(stem)) {
+      out.add(stem);
+    }
+  }
+  return [...out];
 }
+
+const GENERIC_PROPERTY_METHODS = new Set([
+  "get", "set", "has", "add", "delete", "clear", "keys", "values", "entries",
+  "push", "pop", "shift", "unshift", "map", "filter", "reduce", "forEach",
+  "some", "every", "find", "slice", "splice", "join", "split", "trim",
+  "sort", "reverse", "test", "exec", "match", "matchAll", "replace",
+  "startsWith", "endsWith", "includes", "indexOf", "lastIndexOf", "concat",
+  "repeat", "padStart", "padEnd", "toLowerCase", "toUpperCase", "toString",
+  "valueOf", "resolve", "dirname", "basename", "relative", "extname",
+  "readFileSync", "writeFileSync", "existsSync", "statSync", "lstatSync",
+  "readdirSync", "mkdirSync", "rmSync", "unlinkSync", "stringify", "parse",
+  "log", "error", "warn", "info", "debug", "from", "isArray", "assign",
+  "freeze", "now", "next", "done", "exit", "kill", "unref", "ref",
+  "trimEnd", "trimStart", "flat", "flatMap", "fill", "copyWithin",
+]);
 
 const BUILTINS = new Set([
   "String", "Number", "Boolean", "Object", "Array", "Date", "Error", "TypeError",
@@ -147,7 +255,11 @@ function collectCalls(node: ts.Node): string[] {
     if (ts.isCallExpression(n)) {
       if (ts.isIdentifier(n.expression) && !BUILTINS.has(n.expression.text)) {
         calls.add(n.expression.text);
-      } else if (ts.isPropertyAccessExpression(n.expression) && !BUILTINS.has(n.expression.name.text)) {
+      } else if (
+        ts.isPropertyAccessExpression(n.expression) &&
+        !BUILTINS.has(n.expression.name.text) &&
+        !GENERIC_PROPERTY_METHODS.has(n.expression.name.text)
+      ) {
         calls.add(n.expression.name.text);
       }
     }
@@ -261,9 +373,15 @@ const CALL_STOPWORDS = new Set([
 
 function extractCallsFromText(text: string, selfSymbol: string): string[] {
   const calls = new Set<string>();
-  for (const m of text.matchAll(/\b([a-zA-Z_][a-zA-Z0-9_]*)\s*\(/g)) {
-    const name = m[1];
-    if (name !== selfSymbol && !CALL_STOPWORDS.has(name) && !BUILTINS.has(name)) {
+  for (const m of text.matchAll(/(?:\.(\s*))?\b([a-zA-Z_][a-zA-Z0-9_]*)\s*\(/g)) {
+    const isMethodProp = m[0].startsWith(".");
+    const name = m[2];
+    if (
+      name !== selfSymbol &&
+      !CALL_STOPWORDS.has(name) &&
+      !BUILTINS.has(name) &&
+      !(isMethodProp && GENERIC_PROPERTY_METHODS.has(name))
+    ) {
       calls.add(name);
     }
   }
@@ -323,6 +441,9 @@ async function extractTreeSitterSymbols(ext: string, text: string): Promise<Symb
 
 export async function getFileAst(absPath: string, relPath: string): Promise<FileAstCache> {
   const st = statSync(absPath);
+  if (st.size > MAX_CODE_FILE_BYTES) {
+    throw new Error(`File exceeds 1 MiB limit: ${relPath}`);
+  }
   const existing = cache.get(absPath);
   if (
     existing &&
@@ -332,7 +453,9 @@ export async function getFileAst(absPath: string, relPath: string): Promise<File
   ) {
     return existing;
   }
-  const text = readFileSync(absPath, "utf8");
+  const raw = readFileSync(absPath);
+  checkCodeContentLimits(raw, relPath);
+  const text = raw.toString("utf8");
   const digest = sha256(text);
   if (existing && existing.sha256 === digest) {
     existing.mtimeMs = st.mtimeMs;
@@ -347,16 +470,34 @@ export async function getFileAst(absPath: string, relPath: string): Promise<File
   } else if (TS_LANG_SPECS[ext]) {
     symbols = await extractTreeSitterSymbols(ext, text);
   }
+  const lines = text.split(/\r?\n/);
   const pathTokens = tokenizeText(relPath);
-  for (const sym of symbols) sym.tokens = tokenizeText(sym.symbol);
+  const tokenSet = new Set<string>(pathTokens);
+  for (const sym of symbols) {
+    sym.tokens = tokenizeText(sym.symbol);
+    let commentStart = Math.max(0, sym.start - 1);
+    let commentLines = 0;
+    while (commentStart > 0 && commentLines < 12) {
+      const prevLine = lines[commentStart - 1];
+      if (!/^\s*(?:\/\/|\/\*|\*|\*\/|#)/.test(prevLine)) break;
+      commentStart--;
+      commentLines++;
+    }
+    const sliceEnd = Math.min(lines.length, sym.end, sym.start + 99);
+    const bodyText = lines.slice(sym.start - 1, sliceEnd).concat(lines.slice(commentStart, sym.start - 1)).join(" ");
+    const symBodyToks = tokenizeText(bodyText).slice(0, 64);
+    sym.bodyTokens = symBodyToks;
+    for (const t of sym.tokens) tokenSet.add(t);
+    for (const t of symBodyToks) tokenSet.add(t);
+  }
   const entry: FileAstCache = {
     mtimeMs: st.mtimeMs,
     ctimeMs: st.ctimeMs,
     size: st.size,
     sha256: digest,
-    totalLines: text.split(/\r?\n/).length,
+    totalLines: lines.length,
     symbols,
-    tokens: [...new Set([...pathTokens, ...symbols.flatMap(s => s.tokens ?? [])])],
+    tokens: [...tokenSet],
     pathTokenSet: new Set(pathTokens),
   };
   cache.set(absPath, entry);
@@ -427,9 +568,9 @@ export async function queryCandidateFiles(
         continue;
       }
     }
-    if (size > MAX_INDEXABLE_BYTES) {
+    if (size > MAX_CODE_FILE_BYTES) {
       evictFile(idx, rel, abs);
-      idx.skippedFiles.set(rel, `File exceeds 256 KiB limit: ${rel}`);
+      idx.skippedFiles.set(rel, `File exceeds 1 MiB limit: ${rel}`);
       continue;
     }
     const prev = idx.fileMeta.get(rel);
@@ -456,9 +597,15 @@ export async function queryCandidateFiles(
       idx.fileSyms.set(rel, symNames);
       idx.fileMeta.set(rel, { abs, mtimeMs: ast.mtimeMs, ctimeMs: ast.ctimeMs, size: ast.size });
       if (!prev) knownCount++;
-    } catch {
+    } catch (err) {
       evictFile(idx, rel, abs);
-      idx.skippedFiles.set(rel, `Unparseable or unreadable catalogued file: ${rel}`);
+      const msg = err instanceof Error ? err.message : "";
+      idx.skippedFiles.set(
+        rel,
+        /^(?:File exceeds (?:1 MiB|256 KiB) limit|Line exceeds 16 KiB limit|Binary file not supported): /.test(msg)
+          ? msg
+          : `Unparseable or unreadable catalogued file: ${rel}`,
+      );
     }
   }
 
@@ -499,4 +646,12 @@ export function lookupExactSymbolFiles(rootKey: string, symbols: Iterable<string
     for (const rel of idx.exactSymToFiles.get(sym.toLowerCase()) ?? []) files.add(rel);
   }
   return [...files];
+}
+
+export function getTokenFileFreq(rootKey: string, tok: string): number {
+  return repoIndexes.get(rootKey)?.tokenToFiles.get(tok)?.size ?? 0;
+}
+
+export function getIndexedFileCount(rootKey: string): number {
+  return repoIndexes.get(rootKey)?.fileMeta.size ?? 0;
 }

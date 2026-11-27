@@ -2,7 +2,7 @@
 schema: "project-records/v1"
 kind: "project"
 id: "project-knowledge"
-updated: "2026-11-26"
+updated: "2026-11-27"
 baseline: "release-0.1.0"
 scope: "docs/project/SCOPE.md"
 architecture: "docs/project/ARCHITECTURE.md"
@@ -14,12 +14,11 @@ worklog: "docs/project/work/2026-11.md"
 
 Local TypeScript + Tree-sitter MCP server (`pk-mcp`), portable `project-records/v1` schema tools, and `code_refs` drift checking.
 
-## Current State — 2026-11-26
+## Current State — 2026-11-27
 
 - `packages/mcp-server` exposes `get_project_context`, `get_file_outline`, and `read_code_range` over stdio MCP and CLI (`pk-mcp`).
-- Python tooling (`tools/maintain-project-records/`, `tools/sync_catalog.py`, `tools/check_record_drift.py`, `tools/egm_review.py`) runs offline with standard library Python only.
-- Included fixtures: `examples/quickstart` (TypeScript + Python) and `packages/mcp-server/bench/fixtures/tsx-app`.
-- Early public release (`v0.1.1`); acceptance and external real-agent benchmarks remain pending.
+- Offline replay and sandbox checks pass after Item 1–3b hardening (`20/20` MCP/CLI tests, `16/16` `bench/run.mjs --strict`, `24/24` pinned external repo probes, Python/record tests, quickstart tests, and a 30-run `claude-sonnet-5-5` SigMap paired test with `15/15` `pk-mcp` adoption, `30/30` `2/2`, `-20.3%` input tokens).
+- Maintainer approved PR/merge and public visibility restore on `2026-11-27` (`Roadmap` `Acceptance: accepted`; npm publishing remains out of scope for `0.1.x`).
 
 ## Navigation
 

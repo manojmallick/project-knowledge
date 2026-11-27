@@ -17,7 +17,7 @@ Fetches routed canonical records, `code_refs`/git staleness warnings, `evidenceA
   - `dedup` (`boolean`, optional): Omit unchanged records/symbols already returned earlier in this session (default `false`).
 
 ### `get_file_outline`
-Returns AST symbol outlines (`symbol`, `kind`, `start`, `end`, optional `parent` and `calls`) and `sha256` digest for a catalogued file (`<= 256 KiB`). Refuses files outside `knowledge-project.json` and canonical record paths.
+Returns AST symbol outlines (`symbol`, `kind`, `start`, `end`, optional `parent` and `calls`) and `sha256` digest for a catalogued file (`<= 1 MiB` and `<= 16 KiB`/line for code; `<= 256 KiB` for records). Refuses files outside `knowledge-project.json` and canonical record paths.
 
 - **Arguments:**
   - `path` (`string`, required): Repository-relative file path.
@@ -26,7 +26,7 @@ Returns AST symbol outlines (`symbol`, `kind`, `start`, `end`, optional `parent`
   - `includeCalls` (`boolean`, optional): Include call names per symbol (default `false`).
 
 ### `read_code_range`
-Reads an exact bounded line range from a catalogued file (`<= 256 KiB`), rejecting non-integer bounds, ranges spanning `> 250` lines, uncatalogued files, symlinks, and path traversal.
+Reads an exact bounded line range from a catalogued file (`<= 1 MiB` and `<= 16 KiB`/line for code; `<= 256 KiB` for records), rejecting non-integer bounds, ranges spanning `> 250` lines, uncatalogued files, symlinks, and path traversal.
 
 - **Arguments:**
   - `path` (`string`, required): Repository-relative file path.

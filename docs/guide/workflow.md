@@ -15,7 +15,7 @@ code_refs: [{"path": "src/batch.py", "verified_hash": "905952f4f3c9"}]
 Whenever `src/batch.py` changes without updating the decision record:
 - `get_project_context` marks the record with `"stale": true` and `"staleReasons"`.
 - `python3 tools/check_record_drift.py --root . --strict` reports stale/missing/invalid paths and exits nonzero.
-- Missing or short (`< 8` hex chars) `verified_hash` values are also flagged as stale, and paths escaping the repo (`../`, symlinks, `> 256 KiB`) are rejected as invalid.
+- Missing or short (`< 8` hex chars) `verified_hash` values are also flagged as stale, and paths escaping the repo (`../`, symlinks, records `> 256 KiB`, code `> 1 MiB` or `> 16 KiB` per line) are rejected as invalid.
 
 After human review and updating the decision prose, refresh its pinned hash:
 
@@ -39,9 +39,13 @@ If using `--resolve <findings.md>`, `egm_review.py` appends the audit text to th
 
 ## 3. CI Verification
 
-Run record schema validation and strict drift checks on pull requests:
+Run unit tests, strict offline benchmarks, record schema validation, and drift checks (as in `.github/workflows/ci.yml`):
 
 ```sh
+(cd packages/mcp-server && npm test && node bench/run.mjs --strict && node dist/cli.js drift --root ../.. --strict)
+python3 -m unittest tools/test_python_tools.py -v
+python3 -m unittest discover -s tools/maintain-project-records/scripts -p "test_*.py" -v
+(cd examples/quickstart && python3 -m unittest discover -s tests -v)
 python3 tools/maintain-project-records/scripts/project_records.py validate --root .
 python3 tools/check_record_drift.py --root . --strict
 ```

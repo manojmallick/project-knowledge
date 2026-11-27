@@ -208,6 +208,8 @@ class TestPythonToolsStage2(unittest.TestCase):
             (root / "outside.ts").write_text("secret\n", encoding="utf-8")
             os.symlink(root / "outside.ts", root / "src/linked.ts")
             (root / "src/huge.ts").write_text("a" * (260 * 1024), encoding="utf-8")
+            (root / "src/over_mib.ts").write_text(("export const x = 1;\n" * 60000), encoding="utf-8")
+            (root / "src/large_multiline.py").write_text(("def fn_x():\n    return 'padding line to cross 256 KiB cleanly'\n" * 5200), encoding="utf-8")
             (root / "knowledge-project.json").write_text(json.dumps({"sourceRoots": ["src"]}), encoding="utf-8")
 
             buf = io.StringIO()
@@ -217,10 +219,36 @@ class TestPythonToolsStage2(unittest.TestCase):
             updated = json.loads((root / "knowledge-project.json").read_text(encoding="utf-8"))
             self.assertEqual(
                 updated["codeFiles"],
-                ["src/f.bash", "src/f.cjs", "src/f.h", "src/f.mjs", "src/f.py", "src/f.ts"],
+                ["src/f.bash", "src/f.cjs", "src/f.h", "src/f.mjs", "src/f.py", "src/f.ts", "src/large_multiline.py"],
             )
             self.assertIn("src/linked.ts", out)
             self.assertIn("src/huge.ts", out)
+            self.assertIn("src/over_mib.ts", out)
+
+    def test_v011_drift_code_refs_1mib_multiline_vs_256kib_record_and_16kib_line(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "src").mkdir()
+            (root / "docs/project/decisions").mkdir(parents=True)
+            (root / "PROJECT.md").write_text('---\nschema: "project-records/v1"\n---\n# P\n', encoding="utf-8")
+
+            large_py = root / "src/large_multiline.py"
+            large_py.write_text(("def step():\n    return 'multi-line code over 256 KiB'\n" * 5500), encoding="utf-8")
+            import hashlib
+            h_large = hashlib.sha256(large_py.read_bytes()).hexdigest()[:12]
+
+            (root / "docs/project/decisions/D-0001.md").write_text(
+                f'---\nschema: "project-records/v1"\ncode_refs: [{{"path": "src/large_multiline.py", "verified_hash": "{h_large}"}}]\n---\n# D1\n',
+                encoding="utf-8",
+            )
+            report_ok = check_drift(root)
+            self.assertTrue(report_ok["valid"], f"Expected >256 KiB multi-line code_ref to be valid, got {report_ok}")
+
+            # Record markdown > 256 KiB must still be rejected
+            (root / "docs/project/decisions/D-oversized.md").write_text("# " + ("r\n" * (140 * 1024)), encoding="utf-8")
+            report_big_md = check_drift(root)
+            self.assertFalse(report_big_md["valid"])
+            self.assertTrue(any(p["record"].endswith("D-oversized.md") for p in report_big_md["invalidPaths"]))
 
 
 if __name__ == "__main__":
