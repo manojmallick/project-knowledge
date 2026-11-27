@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync, type Stats } from "node:fs";
 import { isAbsolute, posix, resolve, sep } from "node:path";
 import {
+  getExactSymbolFileFreq,
   getFileAst,
   getIndexedFileCount,
   getTokenFileFreq,
@@ -129,6 +130,10 @@ const COMMON_PROSE_SYMBOLS = new Set([
   "init", "open", "close", "read", "write", "send", "next", "done", "find",
   "check", "make", "keep", "work", "used", "load", "save", "emit", "call",
   "list", "show", "test", "fail", "pass", "copy", "move", "sort", "trim",
+  "config", "upload", "choose", "default", "handler", "options", "schema",
+  "types", "setup", "index", "create", "update", "remove", "delete", "error",
+  "field", "client", "server", "value", "order", "route", "build", "clean",
+  "cache", "reset", "state", "props", "files", "params", "query",
 ]);
 
 function unquoteScalar(raw: string): string {
@@ -696,22 +701,39 @@ export async function buildProjectContext(
     const queryWords = new Set(query.toLowerCase().match(/[a-z0-9_]+/g) ?? []);
     const queryRawWords = new Set(query.match(/[a-zA-Z0-9_]+/g) ?? []);
     const queryAllCaps = new Set((query.match(/\b[A-Z][A-Z0-9_]{1,}\b/g) ?? []).map(w => w.toLowerCase()));
-    const queryWantsTests = /\b(?:tests?|specs?|fixtures?|mocks?|e2e|assert(?:s|ions?)?|expect)\b/i.test(query);
+    const queryWordsWithUpper = new Set(
+      (query.match(/\b[a-zA-Z0-9_]+\b/g) ?? []).filter(w => /[A-Z]/.test(w)).map(w => w.toLowerCase()),
+    );
+    const queryFileMentions = new Set(
+      (query.toLowerCase().match(/\b[a-z0-9._-]+\.(?:[tj]sx?|mjs|cjs|py|go|rs|java|cpp|h|c|bash|sh)\b/g) ?? []),
+    );
+    const queryWantsTests = /\b(?:tests?|specs?|fixtures?|mocks?|fake|e2e|assert(?:s|ions?)?|expect)\b/i.test(query);
+    const queryWantsDts = /(?:\.d\.ts|type\s+definitions?|generated\s+types?)\b/i.test(query);
     const qTokArr = [...qTokens];
     const queryCallSet = new Set([...query.matchAll(/\b([a-zA-Z_][a-zA-Z0-9_]*)\s*\(/g)].map(m => m[1].toLowerCase()));
     const { candidates, skipped: runtimeSkipped } = await queryCandidateFiles(realRoot, resolvedFiles, qTokens, query);
     for (const s of runtimeSkipped) skippedByPath.set(s.path, s.reason);
     const indexedCount = Math.max(1, getIndexedFileCount(realRoot));
     const tokenIdf = new Map<string, number>();
+    const tokenDf = new Map<string, number>();
     for (const t of qTokArr) {
       const df = getTokenFileFreq(realRoot, t);
+      tokenDf.set(t, df);
       tokenIdf.set(t, df > 0 ? Math.log(1 + indexedCount / (1 + df)) : 0);
     }
 
     for (const { rel, abs, ast } of candidates) {
       const pathTokenSet = ast.pathTokenSet;
+      const fileBaseLower = posix.basename(rel).toLowerCase();
+      const fileMentioned = queryFileMentions.has(fileBaseLower);
       const isDampedTestFile =
-        !queryWantsTests && /(?:^|\/)(?:__tests__|tests?|e2e|fixtures?)\/|\.(?:test|spec)\.[a-z0-9]+$/i.test(rel);
+        !queryWantsTests &&
+        /(?:^|\/)(?:__tests__|tests?|test|test-utils|e2e|fixtures?|__mocks__|mocks?)\/|\.(?:test|spec|stories)\.[a-z0-9]+$|(?:^|\/)fake-[^/]+\.[a-z0-9]+$/i.test(
+          rel,
+        );
+      const isDampedGeneratedOrDts =
+        !queryWantsDts && (/\.d\.[cm]?ts$/i.test(rel) || /(?:^|\/)(?:generated|__generated__)\//i.test(rel));
+      const isDampedNonProd = isDampedTestFile || isDampedGeneratedOrDts;
       for (const sym of ast.symbols) {
         const symLower = sym.symbol.toLowerCase();
         const allowExact = sym.symbol.length >= 3 || (sym.symbol.length === 2 && !SHORT_STOPWORDS.has(symLower));
@@ -762,20 +784,36 @@ export async function buildProjectContext(
 
         if (sym.parent && !exactMatch) continue; // Nested methods surface unless explicitly named
         const allCapsCaseConflict = exactMatch && !exactCase && /[a-z]/.test(sym.symbol) && queryAllCaps.has(symLower);
+        const proseUpperConflict =
+          exactMatch &&
+          !exactCase &&
+          !symLower.includes("_") &&
+          /^[A-Z]/.test(sym.symbol) &&
+          !queryWordsWithUpper.has(symLower);
+        const caseConflict = allCapsCaseConflict || proseUpperConflict;
+        const rarePlainToken =
+          sym.symbol.length >= 5 &&
+          !COMMON_PROSE_SYMBOLS.has(symLower) &&
+          getExactSymbolFileFreq(realRoot, symLower) <= Math.max(3, Math.floor(indexedCount * 0.03));
         const rawSpecific =
-          /^[A-Z]/.test(sym.symbol) ||
-          /[_A-Z.]/.test(sym.symbol.slice(1)) ||
+          /[_A-Z.]/.test(sym.symbol) ||
           queryCallSet.has(symLower) ||
-          (sym.symbol.length >= 5 && !COMMON_PROSE_SYMBOLS.has(symLower));
-        const isSpecificIdent = rawSpecific && !allCapsCaseConflict && !(isDampedTestFile && !/[A-Z_.]/.test(sym.symbol));
-        const exactBonus = exactMatch && !allCapsCaseConflict
-          ? (isSpecificIdent ? 12 : bodyMatched + pathMatched > 0 ? 4 : 1.5)
-          : 0;
-        const rawScore = exactBonus + symScore + pathScore + bodyScore;
-        const dampFactor = isDampedTestFile ? 0.5 : 1;
+          rarePlainToken;
+        const isSpecificIdent = rawSpecific && !caseConflict && !isDampedNonProd;
+        const exactBonus = isDampedNonProd
+          ? 0
+          : exactMatch && !caseConflict
+            ? (isSpecificIdent ? 12 : bodyMatched + pathMatched > 0 ? 3 : 0)
+            : 0;
+        const fileMentionBonus =
+          fileMentioned && !isDampedNonProd && matchedConcepts >= 1
+            ? Math.round(15 + Math.log(1 + indexedCount) * 4)
+            : 0;
+        const rawScore = exactBonus + fileMentionBonus + symScore + pathScore + bodyScore;
+        const dampFactor = isDampedNonProd ? 0.25 : 1;
         const score = rawScore * dampFactor;
-        const rankScore = (rawScore + (exactMatch && exactCase && !allCapsCaseConflict ? (isSpecificIdent ? 8 : 1) : 0)) * dampFactor;
-        if ((exactMatch && exactBonus >= 10) || matchedConcepts >= 2 || (qTokArr.length <= 1 && matchedConcepts >= 1 && score >= 1)) {
+        const rankScore = (rawScore + (exactMatch && exactCase && !caseConflict && !isDampedNonProd ? (isSpecificIdent ? 8 : 1) : 0)) * dampFactor;
+        if ((exactMatch && exactBonus >= 10) || matchedConcepts >= 2 || (fileMentioned && matchedConcepts >= 1 && !isDampedNonProd) || (qTokArr.length <= 1 && matchedConcepts >= 1 && score >= 1)) {
           symbolCandidates.push({ file: rel, entry: sym, score, rankScore, abs, exactBonus });
         }
       }
@@ -823,10 +861,12 @@ export async function buildProjectContext(
   const maxOutlineChars = 3500;
 
   const topCand = symbolCandidates[0];
+  const topSemantic = Math.max(0, (topCand?.score ?? 0) - (topCand?.exactBonus ?? 0));
   const filteredCandidates = topCand
     ? symbolCandidates.filter(c =>
         c.exactBonus >= 10 ||
-        c.score >= topCand.score * (topCand.exactBonus >= 10 ? 0.55 : 0.5),
+        (c.file === topCand.file && c.score >= Math.max(2, topSemantic * 0.45)) ||
+        c.score >= Math.max(topCand.score * 0.5, topSemantic * 0.55),
       )
     : [];
 

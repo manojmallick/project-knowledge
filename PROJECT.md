@@ -17,8 +17,8 @@ Local TypeScript + Tree-sitter MCP server (`pk-mcp`), portable `project-records/
 ## Current State — 2026-11-27
 
 - `packages/mcp-server` exposes `get_project_context`, `get_file_outline`, and `read_code_range` over stdio MCP and CLI (`pk-mcp`).
-- Offline replay and sandbox checks pass after Item 1–3b hardening (`20/20` MCP/CLI tests, `16/16` `bench/run.mjs --strict`, `24/24` pinned external repo probes, Python/record tests, quickstart tests, and a 30-run `claude-sonnet-5-5` SigMap paired test with `15/15` `pk-mcp` adoption, `30/30` `2/2`, `-20.3%` input tokens).
-- Maintainer approved PR/merge and public visibility restore on `2026-11-27` (`Roadmap` `Acceptance: accepted`; npm publishing remains out of scope for `0.1.x`).
+- Offline replay and sandbox checks pass (`23/23` MCP/CLI tests, `16/16` `bench/run.mjs --strict`, `24/24` pinned external repo probes, Python/record tests, quickstart tests, plus paired `claude-sonnet-5-5` benchmarks across SigMap, a 624-file full-stack monorepo, `hono`, and `ripgrep`).
+- Repository remains `PRIVATE` with GitHub Pages disabled while iterating after hardening (`Roadmap` `Acceptance: accepted` for `0.1.x` scope; npm publishing remains out of scope).
 
 ## Navigation
 

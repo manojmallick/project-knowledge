@@ -29,7 +29,7 @@ export async function startMcpServer(projectRoot: string): Promise<void> {
     {
       capabilities: { tools: {} },
       instructions:
-        "Call get_project_context first in repos with PROJECT.md/docs/project/ for rules, drift alerts, and matched symbols (dedup=true on repeats). On large files, call get_file_outline before read_code_range.",
+        "Search codebase via get_project_context for cross-file flows, symbols, or PROJECT.md/docs drift alerts (dedup=true on repeats). On large files, call get_file_outline then read_code_range; for 1 constant use Grep/Read.",
     },
   );
 
@@ -38,7 +38,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
     {
       name: "get_project_context",
       description:
-        "Fetch PROJECT.md/docs records (with drift checks) and matched AST bodies/outlines.",
+        "Search codebase symbols, functions, callees, and PROJECT.md/docs records with drift checks.",
       annotations: READ_ONLY_ANNOTATIONS,
       inputSchema: {
         type: "object",
@@ -53,7 +53,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
     {
       name: "get_file_outline",
       description:
-        "List AST symbols and 1-based line ranges for a catalogued file.",
+        "AST symbol outline (functions, classes, constants, line ranges) for a file.",
       annotations: READ_ONLY_ANNOTATIONS,
       inputSchema: {
         type: "object",
@@ -69,7 +69,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
     {
       name: "read_code_range",
       description:
-        "Read 1-based lines (max 250) from a catalogued file.",
+        "Read 1-based code line range (max 250) from a catalogued file.",
       annotations: READ_ONLY_ANNOTATIONS,
       inputSchema: {
         type: "object",

@@ -1,8 +1,8 @@
 import { execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
+import { dirname, join, posix, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const BENCH_DIR = dirname(fileURLToPath(import.meta.url));
@@ -68,18 +68,21 @@ const PK_MCP_TOOLS = [
 ];
 
 /** Build balanced paired schedule alternating starting arm per task across repeats. */
-export function buildRunSchedule(taskCount = DEFAULT_TASKS.length, repeats = 3) {
+export function buildRunSchedule(taskSpec = DEFAULT_TASKS.length, repeats = 3) {
+  const taskIds = Array.isArray(taskSpec)
+    ? taskSpec.map(t => (typeof t === "number" ? t : t.task))
+    : Array.from({ length: taskSpec }, (_, i) => i + 1);
   const schedule = [];
   let runIndex = 1;
   for (let repeat = 1; repeat <= repeats; repeat++) {
-    for (let task = 1; task <= taskCount; task++) {
-      const oddBaselineFirst = task % 2 === 1;
+    taskIds.forEach((task, idxPos) => {
+      const oddBaselineFirst = idxPos % 2 === 0;
       const startBaseline = repeat % 2 === 1 ? oddBaselineFirst : !oddBaselineFirst;
       const arms = startBaseline ? ["without_pk_mcp", "with_pk_mcp"] : ["with_pk_mcp", "without_pk_mcp"];
       arms.forEach((arm, idx) => {
         schedule.push({ runIndex: runIndex++, task, repeat, arm, firstInPair: idx === 0 });
       });
-    }
+    });
   }
   return schedule;
 }
@@ -87,6 +90,19 @@ export function buildRunSchedule(taskCount = DEFAULT_TASKS.length, repeats = 3) 
 /** Write anonymized answer markdown without arm labels, tool names, or cost metrics. */
 export function formatBlindedAnswer(taskNum, answerText) {
   return `Task: ${taskNum}\n\n${String(answerText ?? "").trim()}\n`;
+}
+
+function percentile(values, p) {
+  if (values.length === 0) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1));
+  return Math.round(sorted[idx]);
+}
+
+function fmtPctDelta(after, before) {
+  if (!before) return "n/a";
+  const pct = ((after - before) / before) * 100;
+  return `${pct > 0 ? "+" : ""}${pct.toFixed(1)}%`;
 }
 
 /** Aggregate run telemetry for one experimental arm with input+cache tokens weighted first. */
@@ -101,6 +117,8 @@ export function summarizeArmRuns(runs) {
   let outputTokens = 0;
   let totalToolCalls = 0;
   let totalCostUsd = 0;
+  const durations = [];
+  const toolCounts = {};
 
   for (const r of runs) {
     if (r.status === "success") succeeded++;
@@ -113,6 +131,10 @@ export function summarizeArmRuns(runs) {
     outputTokens += r.outputTokens ?? 0;
     totalToolCalls += r.toolCalls ?? 0;
     totalCostUsd += r.costUsd ?? 0;
+    if (typeof r.durationMs === "number" && r.durationMs > 0) durations.push(r.durationMs);
+    for (const [tool, count] of Object.entries(r.toolCounts ?? {})) {
+      toolCounts[tool] = (toolCounts[tool] ?? 0) + (count ?? 0);
+    }
   }
 
   return {
@@ -128,31 +150,75 @@ export function summarizeArmRuns(runs) {
     outputTokens,
     totalToolCalls,
     totalCostUsd: Number(totalCostUsd.toFixed(6)),
+    medianDurationMs: percentile(durations, 50),
+    p95DurationMs: percentile(durations, 95),
+    toolCounts,
   };
 }
 
 /** Render summary markdown for a completed real-client benchmark run. */
 export function formatClientMetricsMarkdown(report) {
   const rows = Object.entries(report.byArm).map(([arm, s]) =>
-    `| \`${arm}\` | ${s.succeeded}/${s.totalRuns} (${s.failed} fail) | ${s.retried} | ${s.pkMcpUsedRuns}/${s.totalRuns} | unscored (blind) | ${s.totalInputTokens.toLocaleString("en-US")} | ${s.outputTokens.toLocaleString("en-US")} | ${s.totalToolCalls} | \$${s.totalCostUsd.toFixed(4)} | ${s.cacheWriteTokens.toLocaleString("en-US")} | ${s.cacheReadTokens.toLocaleString("en-US")} |`,
+    `| \`${arm}\` | ${s.succeeded}/${s.totalRuns} (${s.failed} fail) | ${s.retried} | ${s.pkMcpUsedRuns}/${s.totalRuns} | unscored (blind) | ${s.totalInputTokens.toLocaleString("en-US")} | ${s.outputTokens.toLocaleString("en-US")} | ${s.totalToolCalls} | ${s.medianDurationMs ?? 0}ms / ${s.p95DurationMs ?? 0}ms | \$${s.totalCostUsd.toFixed(4)} | ${s.cacheWriteTokens.toLocaleString("en-US")} | ${s.cacheReadTokens.toLocaleString("en-US")} |`,
   );
   const failures = report.runs.filter(r => r.status !== "success" || r.retried);
   const failLines = failures.length === 0
     ? ["- None (`0` failed/retried attempts)."]
     : failures.map(r => `- Run #${r.runIndex} (T${r.task} R${r.repeat} \`${r.arm}\`): status=${r.status}, retried=${r.retried}${r.error ? ` (${r.error})` : ""}`);
 
+  const taskIds = [...new Set(report.runs.map(r => r.task))].sort((a, b) => a - b);
+  const hasTelemetry = report.runs.some(r => r.inputTokens !== undefined || r.toolCalls !== undefined);
+  const taskLines = [];
+  if (hasTelemetry && taskIds.length > 0) {
+    taskLines.push(
+      "## Per-Task Breakdown",
+      "",
+      "| Task | Category | `pk-mcp` Used | `without` Input Tok | `with` Input Tok | Input Delta | Output Delta | Tool Calls (`wo` / `wi`) | Cost (`wo` / `wi`) |",
+      "| ---: | --- | ---: | ---: | ---: | ---: | ---: | --- | --- |",
+    );
+    for (const t of taskIds) {
+      const tRuns = report.runs.filter(r => r.task === t);
+      const wo = summarizeArmRuns(tRuns.filter(r => r.arm === "without_pk_mcp"));
+      const wi = summarizeArmRuns(tRuns.filter(r => r.arm === "with_pk_mcp"));
+      const cat = tRuns[0]?.plainSearchFavored ? "plainSearchFavored" : "concept/cross-layer";
+      taskLines.push(
+        `| T${t} | ${cat} | ${wi.pkMcpUsedRuns}/${wi.totalRuns} | ${wo.totalInputTokens.toLocaleString("en-US")} | ${wi.totalInputTokens.toLocaleString("en-US")} | ${fmtPctDelta(wi.totalInputTokens, wo.totalInputTokens)} | ${fmtPctDelta(wi.outputTokens, wo.outputTokens)} | ${wo.totalToolCalls} / ${wi.totalToolCalls} | \$${wo.totalCostUsd.toFixed(4)} / \$${wi.totalCostUsd.toFixed(4)} |`,
+      );
+    }
+    taskLines.push("", "## Category Split (`plainSearchFavored` vs Concept/Cross-Layer)", "");
+    for (const [label, pred] of [
+      ["plainSearchFavored=true", r => Boolean(r.plainSearchFavored)],
+      ["plainSearchFavored=false", r => !r.plainSearchFavored],
+    ]) {
+      const sub = report.runs.filter(pred);
+      if (sub.length === 0) continue;
+      const wo = summarizeArmRuns(sub.filter(r => r.arm === "without_pk_mcp"));
+      const wi = summarizeArmRuns(sub.filter(r => r.arm === "with_pk_mcp"));
+      taskLines.push(`- **${label}** (${wi.totalRuns} pairs): input ${fmtPctDelta(wi.totalInputTokens, wo.totalInputTokens)}, output ${fmtPctDelta(wi.outputTokens, wo.outputTokens)}, tool calls ${fmtPctDelta(wi.totalToolCalls, wo.totalToolCalls)}, \`pk-mcp\` used ${wi.pkMcpUsedRuns}/${wi.totalRuns}`);
+    }
+    const wiAll = report.byArm.with_pk_mcp;
+    if (wiAll?.toolCounts && Object.keys(wiAll.toolCounts).length > 0) {
+      taskLines.push("", "## Tool Call Mix (`with_pk_mcp` Arm)", "");
+      for (const [tool, count] of Object.entries(wiAll.toolCounts).sort((a, b) => b[1] - a[1])) {
+        taskLines.push(`- \`${tool}\`: ${count}`);
+      }
+    }
+    taskLines.push("");
+  }
+
   return [
     "# Real-Client Paired Benchmark Metrics & Blind ID Mapping (Unscored)",
     "",
     `Generated: ${report.generatedAt}`,
-    `Model: \`${report.model}\` | Tool Mode: \`${report.toolMode}\` | Strict MCP: \`true\``,
+    `Model: \`${report.model}\` | Tool Mode: \`${report.toolMode}\` | Strict MCP: \`true\`${report.stoppedEarly ? " | **STOPPED EARLY (budget cap)**" : ""}`,
     "",
     "## Aggregate Summary (Primary Metrics First; Cost Secondary)",
     "",
-    "| Arm | Succeeded / Total | Retried | `pk-mcp` Used | Correctness | Total Input Tokens (`in + write + read`) | Output Tokens | Tool Calls | Cost USD (Secondary) | Cache Write | Cache Read |",
-    "| --- | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+    "| Arm | Succeeded / Total | Retried | `pk-mcp` Used | Correctness | Total Input Tokens (`in + write + read`) | Output Tokens | Tool Calls | Median / P95 Wall | Cost USD (Secondary) | Cache Write | Cache Read |",
+    "| --- | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ...rows,
     "",
+    ...taskLines,
     "## Failed or Retried Runs",
     "",
     ...failLines,
@@ -160,7 +226,51 @@ export function formatClientMetricsMarkdown(report) {
   ].join("\n");
 }
 
-function scrubAndSeedScratchCopy(srcRepo, dstDir, sourceRoots) {
+function stripAllMarkdownExcept(dir, keepRels) {
+  let removed = 0;
+  const walk = absDir => {
+    for (const ent of readdirSync(absDir, { withFileTypes: true })) {
+      if (ent.name === ".git" || ent.name === "node_modules") continue;
+      const childAbs = join(absDir, ent.name);
+      const rel = relative(dir, childAbs).split("\\").join("/");
+      if (ent.isDirectory()) {
+        walk(childAbs);
+      } else if (/\.(?:md|mdx)$/i.test(ent.name) && !keepRels.has(rel)) {
+        rmSync(childAbs, { force: true });
+        removed++;
+      }
+    }
+  };
+  walk(dir);
+  return removed;
+}
+
+function collectSeededRecordFiles(dstDir) {
+  const projDir = join(dstDir, "docs/project");
+  if (!existsSync(projDir)) return [];
+  const recs = [];
+  const walk = absDir => {
+    for (const ent of readdirSync(absDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      if (ent.name.startsWith(".")) continue;
+      const childAbs = join(absDir, ent.name);
+      if (lstatSync(childAbs).isSymbolicLink()) continue;
+      if (ent.isDirectory()) {
+        walk(childAbs);
+      } else if (ent.name.endsWith(".md")) {
+        const rel = relative(dstDir, childAbs).split("\\").join("/");
+        if (!rel.startsWith("docs/project/work/")) {
+          const base = posix.basename(rel, ".md").toLowerCase();
+          recs.push({ path: rel, topics: [base, ...(rel.includes("/decisions/") ? ["decision"] : [])] });
+        }
+      }
+    }
+  };
+  walk(projDir);
+  return recs;
+}
+
+function scrubAndSeedScratchCopy(srcRepo, dstDir, sourceRoots, options = {}) {
+  const { stripPaths = [], stripExtraMarkdown = false, seedRecordsDir = "" } = options;
   cpSync(srcRepo, dstDir, {
     recursive: true,
     filter: src => {
@@ -169,22 +279,50 @@ function scrubAndSeedScratchCopy(srcRepo, dstDir, sourceRoots) {
       return !rel.split(/[\\/]/).some(p => p === ".git" || p === "node_modules");
     },
   });
-  for (const rel of SCRATCH_REMOVE_PATHS) {
-    rmSync(join(dstDir, rel), { recursive: true, force: true });
+  for (const rel of [...SCRATCH_REMOVE_PATHS, ...stripPaths]) {
+    const cleanRel = rel.replace(/^[/\\]+/, "");
+    if (cleanRel) rmSync(join(dstDir, cleanRel), { recursive: true, force: true });
   }
+  const removedMarkdownCount = stripExtraMarkdown ? stripAllMarkdownExcept(dstDir, new Set()) : 0;
+
   const projectId = "scratch-client-bench";
-  writeFileSync(
-    join(dstDir, "PROJECT.md"),
-    `---\nschema: "project-records/v1"\nkind: "project"\nid: "${projectId}"\n---\n# ${projectId}\n`,
-  );
+  let seededRecords = [];
+  if (seedRecordsDir) {
+    const srcSeed = resolve(seedRecordsDir);
+    const seedProject = join(srcSeed, "PROJECT.md");
+    const seedDocs = join(srcSeed, "docs/project");
+    if (existsSync(seedProject)) {
+      writeFileSync(join(dstDir, "PROJECT.md"), readFileSync(seedProject, "utf8"));
+    } else {
+      writeFileSync(
+        join(dstDir, "PROJECT.md"),
+        `---\nschema: "project-records/v1"\nkind: "project"\nid: "${projectId}"\n---\n# ${projectId}\n`,
+      );
+    }
+    if (existsSync(seedDocs)) {
+      cpSync(seedDocs, join(dstDir, "docs/project"), { recursive: true });
+      seededRecords = collectSeededRecordFiles(dstDir);
+    }
+  } else {
+    writeFileSync(
+      join(dstDir, "PROJECT.md"),
+      `---\nschema: "project-records/v1"\nkind: "project"\nid: "${projectId}"\n---\n# ${projectId}\n`,
+    );
+  }
   writeFileSync(
     join(dstDir, "knowledge-project.json"),
-    JSON.stringify({ schema: "knowledge-project/v1", projectId, sourceRoots }, null, 2) + "\n",
+    JSON.stringify({
+      schema: "knowledge-project/v1",
+      projectId,
+      sourceRoots,
+      ...(seededRecords.length > 0 ? { records: seededRecords } : {}),
+    }, null, 2) + "\n",
   );
   execFileSync("python3", [SYNC_SCRIPT, "--root", dstDir], { stdio: "pipe" });
+  return { removedMarkdownCount, seededRecordsCount: seededRecords.length };
 }
 
-function verifyMcpOnScratch(scratchDir, sampleQuery) {
+function verifyMcpOnScratch(scratchDir, sampleQuery, extraCheckRels = [], expectSeededDocs = false) {
   return new Promise((resolvePromise, reject) => {
     const child = spawn("node", [SERVER_DIST, "--project", scratchDir], { stdio: ["pipe", "pipe", "pipe"] });
     let stdout = "";
@@ -198,11 +336,21 @@ function verifyMcpOnScratch(scratchDir, sampleQuery) {
       const toolsMsg = replies.find(m => m.id === 2);
       const ctxMsg = replies.find(m => m.id === 3);
       const ctxJson = JSON.parse(ctxMsg?.result?.content?.[0]?.text ?? "{}");
-      const strippedPresent = SCRATCH_REMOVE_PATHS.filter(rel => existsSync(join(scratchDir, rel)));
+      const removeCheckPaths = expectSeededDocs
+        ? SCRATCH_REMOVE_PATHS.filter(rel => rel !== "docs")
+        : SCRATCH_REMOVE_PATHS;
+      const strippedPresent = [...removeCheckPaths, ...extraCheckRels].filter(rel => existsSync(join(scratchDir, rel)));
+      if (expectSeededDocs && existsSync(join(scratchDir, "docs"))) {
+        for (const ent of readdirSync(join(scratchDir, "docs"))) {
+          if (ent !== "project") strippedPresent.push(`docs/${ent}`);
+        }
+      }
       resolvePromise({
         ok: (toolsMsg?.result?.tools?.length ?? 0) === 3 && !ctxMsg?.result?.isError && strippedPresent.length === 0,
         tools: (toolsMsg?.result?.tools ?? []).map(t => t.name),
         totalCatalogFiles: ctxJson.totalCatalogFiles ?? 0,
+        seededSources: (ctxJson.sources ?? []).map(s => s.path),
+        staleDocs: (ctxJson.sources ?? []).filter(s => s.stale).map(s => s.path),
         strippedPresent,
       });
     });
@@ -244,6 +392,7 @@ function invokeClaudeRun({ claudeBin, cwd, mcpConfigPath, mcpEnv, arm, prompt, m
     cwd,
     encoding: "utf8",
     maxBuffer: 20 * 1024 * 1024,
+    timeout: 240_000,
     env: { ...process.env, ...mcpEnv },
   });
   let initEvt = null;
@@ -301,6 +450,10 @@ function parseCliArgs(argv) {
     const i = argv.indexOf(flag);
     return i !== -1 && argv[i + 1] ? argv[i + 1] : fallback;
   };
+  const rawMaxBudget = Number(getFlag("--max-budget-usd", "35"));
+  if (!Number.isFinite(rawMaxBudget) || rawMaxBudget <= 0) {
+    throw new Error(`Invalid --max-budget-usd '${getFlag("--max-budget-usd", "")}' (expected positive number)`);
+  }
   return {
     execute: argv.includes("--execute"),
     repo: getFlag("--repo", ""),
@@ -311,7 +464,31 @@ function parseCliArgs(argv) {
     outDir: resolve(getFlag("--out-dir", resolve(ROOT_DIR, "reports/client-bench"))),
     model: getFlag("--model", "claude-sonnet-5-5"),
     toolMode: getFlag("--tool-mode", "inline"),
+    maxBudgetUsd: rawMaxBudget,
+    stripPaths: getFlag("--strip-paths", "").split(",").map(s => s.trim()).filter(Boolean),
+    stripExtraMarkdown: argv.includes("--strip-extra-markdown"),
+    seedRecordsDir: getFlag("--seed-records-dir", ""),
   };
+}
+
+function writeReportFiles(runDir, opts, mcpEnv, runRecords, stoppedEarly) {
+  const report = {
+    generatedAt: new Date().toISOString(),
+    model: opts.model,
+    toolMode: opts.toolMode,
+    maxBudgetUsd: opts.maxBudgetUsd,
+    stoppedEarly,
+    envFlags: mcpEnv,
+    totalRuns: runRecords.length,
+    byArm: {
+      without_pk_mcp: summarizeArmRuns(runRecords.filter(r => r.arm === "without_pk_mcp")),
+      with_pk_mcp: summarizeArmRuns(runRecords.filter(r => r.arm === "with_pk_mcp")),
+    },
+    runs: runRecords,
+  };
+  writeFileSync(join(runDir, "mapping-and-metrics.json"), JSON.stringify(report, null, 2) + "\n");
+  writeFileSync(join(runDir, "METRICS.md"), formatClientMetricsMarkdown(report));
+  return report;
 }
 
 async function main() {
@@ -334,14 +511,19 @@ async function main() {
     CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
     ...(opts.toolMode === "inline" ? { ENABLE_TOOL_SEARCH: "false" } : {}),
   };
-  const schedule = buildRunSchedule(tasks.length, opts.repeats);
+  const schedule = buildRunSchedule(tasks, opts.repeats);
   const scratchBase = mkdtempSync(join(tmpdir(), "pk-client-bench-"));
 
   try {
     const baselineDir = join(scratchBase, "baseline");
     const mcpDir = join(scratchBase, "mcp");
-    scrubAndSeedScratchCopy(resolve(opts.repo), baselineDir, opts.sourceRoots);
-    scrubAndSeedScratchCopy(resolve(opts.repo), mcpDir, opts.sourceRoots);
+    const scratchOpts = {
+      stripPaths: opts.stripPaths,
+      stripExtraMarkdown: opts.stripExtraMarkdown,
+      seedRecordsDir: opts.seedRecordsDir,
+    };
+    scrubAndSeedScratchCopy(resolve(opts.repo), baselineDir, opts.sourceRoots, scratchOpts);
+    const seedStats = scrubAndSeedScratchCopy(resolve(opts.repo), mcpDir, opts.sourceRoots, scratchOpts);
     const mcpConfigPath = join(scratchBase, "mcp-config.json");
     writeFileSync(mcpConfigPath, JSON.stringify({
       mcpServers: {
@@ -349,7 +531,7 @@ async function main() {
       },
     }, null, 2) + "\n");
 
-    const scratchVerify = await verifyMcpOnScratch(mcpDir, tasks[0].prompt);
+    const scratchVerify = await verifyMcpOnScratch(mcpDir, tasks[0].prompt, opts.stripPaths, Boolean(opts.seedRecordsDir));
     if (!scratchVerify.ok) {
       throw new Error(`Scratch pk-mcp verification failed: ${JSON.stringify(scratchVerify)}`);
     }
@@ -360,9 +542,13 @@ async function main() {
         executedModelCalls: 0,
         model: opts.model,
         toolMode: opts.toolMode,
+        maxBudgetUsd: opts.maxBudgetUsd,
+        stripExtraMarkdown: opts.stripExtraMarkdown,
+        seedRecordsDir: opts.seedRecordsDir ? resolve(opts.seedRecordsDir) : null,
+        seedStats,
         mcpEnv,
         scheduledRuns: schedule.length,
-        estimatedCostUsdRange: [Number((schedule.length * 0.03).toFixed(2)), Number((schedule.length * 0.06).toFixed(2))],
+        estimatedCostUsdRange: [Number((schedule.length * 0.03).toFixed(2)), Number((schedule.length * 0.08).toFixed(2))],
         scratchVerify,
       }, null, 2));
       return;
@@ -371,7 +557,15 @@ async function main() {
     const claudeBin = resolveClaudeBinary();
     mkdirSync(join(runDir, "answers"), { recursive: true });
     const runRecords = [];
+    let cumulativeCostUsd = 0;
+    let stoppedEarly = false;
+
     for (const item of schedule) {
+      if (item.firstInPair && cumulativeCostUsd >= opts.maxBudgetUsd) {
+        stoppedEarly = true;
+        console.error(`[budget-guard] Stopping before T${item.task} R${item.repeat}: spent \$${cumulativeCostUsd.toFixed(4)} >= cap \$${opts.maxBudgetUsd}`);
+        break;
+      }
       const taskObj = tasks.find(t => t.task === item.task) ?? tasks[item.task - 1];
       const answerId = randomBytes(6).toString("hex");
       const cwd = item.arm === "with_pk_mcp" ? mcpDir : baselineDir;
@@ -400,6 +594,7 @@ async function main() {
           if (attempt === 1) retried = true;
         }
       }
+      cumulativeCostUsd += telemetry?.costUsd ?? 0;
       writeFileSync(join(runDir, "answers", `${answerId}.md`), formatBlindedAnswer(item.task, telemetry?.answer ?? ""));
       runRecords.push({
         runIndex: item.runIndex,
@@ -425,22 +620,12 @@ async function main() {
         toolCounts: telemetry?.toolCounts ?? {},
         ...(telemetry?.initCheck ? { initCheck: telemetry.initCheck } : {}),
       });
+      if (!item.firstInPair) {
+        writeReportFiles(runDir, opts, mcpEnv, runRecords, false);
+      }
     }
 
-    const report = {
-      generatedAt: new Date().toISOString(),
-      model: opts.model,
-      toolMode: opts.toolMode,
-      envFlags: mcpEnv,
-      totalRuns: runRecords.length,
-      byArm: {
-        without_pk_mcp: summarizeArmRuns(runRecords.filter(r => r.arm === "without_pk_mcp")),
-        with_pk_mcp: summarizeArmRuns(runRecords.filter(r => r.arm === "with_pk_mcp")),
-      },
-      runs: runRecords,
-    };
-    writeFileSync(join(runDir, "mapping-and-metrics.json"), JSON.stringify(report, null, 2) + "\n");
-    writeFileSync(join(runDir, "METRICS.md"), formatClientMetricsMarkdown(report));
+    const report = writeReportFiles(runDir, opts, mcpEnv, runRecords, stoppedEarly);
     console.log(formatClientMetricsMarkdown(report));
   } finally {
     rmSync(scratchBase, { recursive: true, force: true });

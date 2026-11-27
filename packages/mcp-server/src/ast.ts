@@ -313,6 +313,28 @@ function extractTsSymbols(filePath: string, text: string): SymbolEntry[] {
       name = node.name.text;
       kind = parentName ? "handler" : "function";
       bodyNode = node.initializer.body;
+    } else if (
+      !parentName &&
+      ts.isVariableDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      node.initializer &&
+      /^[A-Z][A-Z0-9_]{2,}$/.test(node.name.text)
+    ) {
+      const declList = node.parent;
+      const varStmt = ts.isVariableDeclarationList(declList) && declList.declarations.length === 1 ? declList.parent : undefined;
+      const spanNode = varStmt && ts.isVariableStatement(varStmt) ? varStmt : node;
+      const start = lineOf(spanNode.getStart(sf));
+      const end = lineOf(Math.max(spanNode.getStart(sf), spanNode.getEnd() - 1));
+      if (end - start <= 25) {
+        symbols.push({
+          symbol: node.name.text,
+          kind: "const",
+          start,
+          end,
+          calls: collectCalls(node.initializer),
+        });
+      }
+      return;
     } else if (ts.isReturnStatement(node) && parentName && node.expression && isJsx) {
       const start = lineOf(node.getStart(sf));
       const end = lineOf(Math.max(node.getStart(sf), node.getEnd() - 1));
@@ -439,10 +461,30 @@ async function extractTreeSitterSymbols(ext: string, text: string): Promise<Symb
   return symbols.sort((a, b) => a.start - b.start || a.symbol.localeCompare(b.symbol));
 }
 
+function enrichShellSiblingCalls(text: string, symbols: SymbolEntry[]): void {
+  const fnNames = new Set(symbols.filter(s => s.kind === "function").map(s => s.symbol));
+  if (fnNames.size === 0) return;
+  const lines = text.split(/\r?\n/);
+  for (const sym of symbols) {
+    if (sym.kind !== "function") continue;
+    const body = lines
+      .slice(sym.start - 1, sym.end)
+      .filter(l => !/^\s*#/.test(l))
+      .join("\n");
+    const calls = new Set(sym.calls);
+    for (const m of body.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\b/g)) {
+      const tok = m[1];
+      if (tok !== sym.symbol && fnNames.has(tok)) calls.add(tok);
+    }
+    sym.calls = [...calls].sort();
+  }
+}
+
 function extractShellFallbackSymbols(text: string): SymbolEntry[] {
   const lines = text.split(/\r?\n/);
   const symbols: SymbolEntry[] = [];
   const fnRe = /^\s*(?:function\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s*\(\s*\))?|([A-Za-z_][A-Za-z0-9_]*)\s*\(\s*\))\s*\{/;
+  const constRe = /^\s*(?:readonly\s+|export\s+)?([A-Z][A-Z0-9_]{2,})=/;
   const heredocRe = /<<(-?)\s*(?:['"]([A-Za-z_][A-Za-z0-9_]*)['"]|([A-Za-z_][A-Za-z0-9_]*))/;
 
   let heredocEnd: { delim: string; stripTabs: boolean } | null = null;
@@ -505,6 +547,16 @@ function extractShellFallbackSymbols(text: string): SymbolEntry[] {
         if (scan.heredoc) heredocEnd = scan.heredoc;
         continue;
       }
+      const cm = constRe.exec(line);
+      if (cm) {
+        const scan = scanLineBraces(line);
+        if (!scan.heredoc) {
+          symbols.push({ symbol: cm[1], kind: "const", start: i + 1, end: i + 1, calls: [] });
+        } else {
+          heredocEnd = scan.heredoc;
+        }
+        continue;
+      }
     }
 
     const scan = scanLineBraces(line);
@@ -524,6 +576,7 @@ function extractShellFallbackSymbols(text: string): SymbolEntry[] {
     }
     if (scan.heredoc) heredocEnd = scan.heredoc;
   }
+  enrichShellSiblingCalls(text, symbols);
   return symbols;
 }
 
@@ -558,6 +611,7 @@ export async function getFileAst(absPath: string, relPath: string): Promise<File
   } else if (TS_LANG_SPECS[ext]) {
     try {
       symbols = await extractTreeSitterSymbols(ext, text);
+      if (ext === ".sh" || ext === ".bash") enrichShellSiblingCalls(text, symbols);
     } catch (err) {
       if (ext === ".sh" || ext === ".bash") {
         symbols = extractShellFallbackSymbols(text);
@@ -579,9 +633,10 @@ export async function getFileAst(absPath: string, relPath: string): Promise<File
       commentStart--;
       commentLines++;
     }
-    const sliceEnd = Math.min(lines.length, sym.end, sym.start + 99);
+    const bodyLimit = sym.end - sym.start >= 60 ? 128 : 64;
+    const sliceEnd = Math.min(lines.length, sym.end, sym.start + 159);
     const bodyText = lines.slice(sym.start - 1, sliceEnd).concat(lines.slice(commentStart, sym.start - 1)).join(" ");
-    const symBodyToks = tokenizeText(bodyText).slice(0, 64);
+    const symBodyToks = tokenizeText(bodyText).slice(0, bodyLimit);
     sym.bodyTokens = symBodyToks;
     for (const t of sym.tokens) tokenSet.add(t);
     for (const t of symBodyToks) tokenSet.add(t);
@@ -746,6 +801,10 @@ export function lookupExactSymbolFiles(rootKey: string, symbols: Iterable<string
 
 export function getTokenFileFreq(rootKey: string, tok: string): number {
   return repoIndexes.get(rootKey)?.tokenToFiles.get(tok)?.size ?? 0;
+}
+
+export function getExactSymbolFileFreq(rootKey: string, symLower: string): number {
+  return repoIndexes.get(rootKey)?.exactSymToFiles.get(symLower)?.size ?? 0;
 }
 
 export function getIndexedFileCount(rootKey: string): number {

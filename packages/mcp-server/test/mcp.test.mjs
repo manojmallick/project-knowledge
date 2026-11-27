@@ -1122,3 +1122,175 @@ test("Hardening (real-world full-stack): Bash heredoc/case fallback, all-caps HT
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("Phase 0: client-bench strips extra markdown, seeds project records, enforces budget flags, and score-blind validates/joins scorecards at $0", async () => {
+  const clientMod = await import("../bench/client-bench.mjs");
+  const scoreMod = await import("../bench/score-blind.mjs");
+  const richMetrics = clientMod.formatClientMetricsMarkdown({
+    generatedAt: "2026-11-27T00:00:00Z",
+    model: "claude-sonnet-5-5",
+    toolMode: "inline",
+    stoppedEarly: false,
+    byArm: {
+      without_pk_mcp: clientMod.summarizeArmRuns([
+        { arm: "without_pk_mcp", status: "success", retried: false, task: 1, plainSearchFavored: true, pkMcpCalls: 0, inputTokens: 200, cacheWriteTokens: 0, cacheReadTokens: 0, outputTokens: 20, toolCalls: 2, durationMs: 1000, costUsd: 0.01, toolCounts: { Grep: 1, Read: 1 } },
+      ]),
+      with_pk_mcp: clientMod.summarizeArmRuns([
+        { arm: "with_pk_mcp", status: "success", retried: false, task: 1, plainSearchFavored: true, pkMcpCalls: 1, inputTokens: 150, cacheWriteTokens: 0, cacheReadTokens: 0, outputTokens: 15, toolCalls: 1, durationMs: 700, costUsd: 0.008, toolCounts: { mcp__project_context__get_project_context: 1 } },
+      ]),
+    },
+    runs: [
+      { runIndex: 1, task: 1, plainSearchFavored: true, repeat: 1, arm: "without_pk_mcp", status: "success", retried: false, pkMcpCalls: 0, inputTokens: 200, cacheWriteTokens: 0, cacheReadTokens: 0, outputTokens: 20, toolCalls: 2, durationMs: 1000, costUsd: 0.01, toolCounts: { Grep: 1, Read: 1 } },
+      { runIndex: 2, task: 1, plainSearchFavored: true, repeat: 1, arm: "with_pk_mcp", status: "success", retried: false, pkMcpCalls: 1, inputTokens: 150, cacheWriteTokens: 0, cacheReadTokens: 0, outputTokens: 15, toolCalls: 1, durationMs: 700, costUsd: 0.008, toolCounts: { mcp__project_context__get_project_context: 1 } },
+    ],
+  });
+  assert.match(richMetrics, /## Per-Task Breakdown/);
+  assert.match(richMetrics, /\| T1 \| plainSearchFavored \|/);
+
+  const repoDir = mkdtempSync(join(tmpdir(), "mcp-phase0-repo-"));
+  const seedDir = mkdtempSync(join(tmpdir(), "mcp-phase0-seed-"));
+  const answersDir = mkdtempSync(join(tmpdir(), "mcp-phase0-ans-"));
+  try {
+    mkdirSync(join(repoDir, "src"), { recursive: true });
+    mkdirSync(join(repoDir, "infra"), { recursive: true });
+    writeFileSync(join(repoDir, "src/index.ts"), "export function verifyOwner(id: string) { return id.startsWith('usr_'); }\n");
+    writeFileSync(join(repoDir, "README.md"), "Prose should be stripped.\n");
+    writeFileSync(join(repoDir, "infra/NOTES.md"), "Infra prose should be stripped.\n");
+
+    mkdirSync(join(seedDir, "docs/project/decisions"), { recursive: true });
+    writeFileSync(join(seedDir, "PROJECT.md"), "---\nschema: \"project-records/v1\"\nkind: \"project\"\nid: \"seeded-test\"\narchitecture: \"docs/project/ARCHITECTURE.md\"\n---\n# Seeded\n");
+    writeFileSync(join(seedDir, "docs/project/ARCHITECTURE.md"), "---\nschema: \"project-records/v1\"\nkind: \"architecture\"\nid: \"arch\"\ncode_refs: [{\"path\": \"src/index.ts\", \"verified_hash\": \"deadbeef0000\"}]\n---\n# Arch\n");
+
+    const drySeeded = JSON.parse(execFileSync("node", [
+      "bench/client-bench.mjs",
+      "--dry-run",
+      "--repo", repoDir,
+      "--source-roots", "src,infra",
+      "--strip-extra-markdown",
+      "--seed-records-dir", seedDir,
+      "--max-budget-usd", "25",
+    ], { encoding: "utf8" }));
+    assert.equal(drySeeded.maxBudgetUsd, 25);
+    assert.ok(drySeeded.seedStats.removedMarkdownCount >= 2);
+    assert.ok(drySeeded.seedStats.seededRecordsCount >= 1);
+    assert.ok(drySeeded.scratchVerify.staleDocs.length >= 1, "Expected intentionally stale code_ref to trigger staleDocs alert in Track B dry-run");
+
+    writeFileSync(join(answersDir, "a1b2c3.md"), "Task: 1\n\nChecks `usr_` prefix cleanly.\n");
+    const parsedAns = scoreMod.parseBlindedAnswerFile(readFileSync(join(answersDir, "a1b2c3.md"), "utf8"), "a1b2c3.md");
+    assert.equal(parsedAns.task, 1);
+    assert.throws(() => scoreMod.parseBlindedAnswerFile("Task: 1\n\nArm: with_pk_mcp\n", "bad.md"));
+    const judgeParsed = scoreMod.parseJudgeResponse("```json\n{\"score\":2,\"passedChecks\":[\"c1\"],\"missedChecks\":[],\"notes\":\"exact\"}\n```");
+    assert.equal(judgeParsed.score, 2);
+
+    const rubricPath = join(seedDir, "rubric.json");
+    writeFileSync(rubricPath, JSON.stringify([{ task: 1, prompt: "What prefix?", checks: ["usr_ prefix"] }]));
+    const judgeDry = JSON.parse(execFileSync("node", [
+      "bench/score-blind.mjs",
+      "--answers-dir", answersDir,
+      "--rubric", rubricPath,
+    ], { encoding: "utf8" }));
+    assert.equal(judgeDry.mode, "dry-run");
+    assert.equal(judgeDry.verifiedBlindedAnswers, 1);
+
+    const { joinedData, markdown } = scoreMod.buildJoinedScorecard(
+      {
+        model: "claude-sonnet-5-5",
+        toolMode: "inline",
+        runs: [
+          { answerId: "a1b2c3", task: 1, plainSearchFavored: true, arm: "with_pk_mcp", pkMcpCalls: 1, inputTokens: 100, cacheWriteTokens: 0, cacheReadTokens: 0, outputTokens: 10, toolCalls: 1, costUsd: 0.01 },
+        ],
+      },
+      { grades: [{ answerId: "a1b2c3", task: 1, score: 2, passedChecks: ["usr_"], missedChecks: [], notes: "ok" }] },
+    );
+    assert.equal(joinedData.byArm.with_pk_mcp.full2, 1);
+    assert.match(markdown, /Blinded Real-Client Scorecard/);
+
+    const customSchedule = clientMod.buildRunSchedule([7, 8], 2);
+    assert.deepEqual(
+      customSchedule.map(s => [s.task, s.repeat, s.arm]),
+      [
+        [7, 1, "without_pk_mcp"],
+        [7, 1, "with_pk_mcp"],
+        [8, 1, "with_pk_mcp"],
+        [8, 1, "without_pk_mcp"],
+        [7, 2, "with_pk_mcp"],
+        [7, 2, "without_pk_mcp"],
+        [8, 2, "without_pk_mcp"],
+        [8, 2, "with_pk_mcp"],
+      ],
+    );
+  } finally {
+    rmSync(repoDir, { recursive: true, force: true });
+    rmSync(seedDir, { recursive: true, force: true });
+    rmSync(answersDir, { recursive: true, force: true });
+  }
+});
+
+test("Phase 2: UPPER_SNAKE const & Bash sibling calls, prose-to-UPPER/Pascal guard, .d.ts damping, and filename boost", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mcp-phase2-fixes-"));
+  try {
+    mkdirSync(join(dir, "src/policies"), { recursive: true });
+    mkdirSync(join(dir, "src/generated"), { recursive: true });
+    mkdirSync(join(dir, "infra"), { recursive: true });
+    writeFileSync(join(dir, "PROJECT.md"), "---\nschema: \"project-records/v1\"\nkind: \"project\"\nid: \"phase2\"\n---\n# Phase 2\n");
+    writeFileSync(join(dir, "src/policies/can-edit.ts"), [
+      "export const RECORD_KEY = /^[a-z0-9-]{1,64}$/;",
+      "export function canEdit(userId: string, recordKey: string) {",
+      "  return RECORD_KEY.test(recordKey) && Boolean(userId);",
+      "}",
+    ].join("\n") + "\n");
+    writeFileSync(join(dir, "src/generated/noise.d.ts"), "export interface USER { id: string }\nexport interface Profile { name: string }\n");
+    writeFileSync(join(dir, "src/generated/meta.ts"), "export const USER = 'user';\nexport const MESSAGE = 'msg';\n");
+    writeFileSync(join(dir, "infra/release.sh"), [
+      "#!/usr/bin/env bash",
+      "readonly TAG_PATTERN='^v[0-9]+$'",
+      "wait_ready() {",
+      "  echo checking readiness",
+      "}",
+      "release_ref() {",
+      "  local tag=$1",
+      "  wait_ready",
+      "}",
+    ].join("\n") + "\n");
+    writeFileSync(join(dir, "knowledge-project.json"), JSON.stringify({
+      schema: "knowledge-project/v1",
+      projectId: "phase2",
+      codeFiles: [
+        "src/policies/can-edit.ts",
+        "src/generated/noise.d.ts",
+        "src/generated/meta.ts",
+        "infra/release.sh",
+      ],
+    }));
+
+    const responses = await runMcpSession(dir, [
+      { name: "get_file_outline", arguments: { path: "src/policies/can-edit.ts" } },
+      { name: "get_file_outline", arguments: { path: "infra/release.sh", includeCalls: true } },
+      { name: "get_project_context", arguments: { query: "In can-edit.ts, what user and profile properties are checked and what is RECORD_KEY?" } },
+      { name: "get_project_context", arguments: { query: "How does release.sh release_ref check readiness?" } },
+    ]);
+
+    const ownerOut = JSON.parse(responses[2].result.content[0].text);
+    assert.ok(ownerOut.symbols.some(s => s.symbol === "RECORD_KEY" && s.kind === "const"), `Expected RECORD_KEY const, got ${JSON.stringify(ownerOut.symbols)}`);
+
+    const shOut = JSON.parse(responses[3].result.content[0].text);
+    const deployFn = shOut.symbols.find(s => s.symbol === "release_ref");
+    assert.ok(deployFn?.calls?.includes("wait_ready"), `Expected bash sibling call wait_ready in release_ref.calls, got ${JSON.stringify(deployFn)}`);
+
+    const retryOut = JSON.parse(responses[4].result.content[0].text);
+    const retryCode = retryOut.code.map(c => `${c.path}#${c.symbol}`);
+    assert.ok(retryCode.includes("src/policies/can-edit.ts#RECORD_KEY"));
+
+    const ctxOwner = JSON.parse(responses[4].result.content[0].text);
+    const ownerSyms = ctxOwner.code.map(c => `${c.path}#${c.symbol}`);
+    assert.ok(ownerSyms.includes("src/policies/can-edit.ts#RECORD_KEY"), `Expected exact RECORD_KEY hit, got ${JSON.stringify(ownerSyms)}`);
+    assert.ok(ownerSyms.includes("src/policies/can-edit.ts#canEdit"), `Expected canEdit, got ${JSON.stringify(ownerSyms)}`);
+    assert.ok(!ownerSyms.some(s => s.includes("generated/")), `Generated/.d.ts/UPPER constants must not pollute lowercase prose queries, got ${JSON.stringify(ownerSyms)}`);
+
+    const ctxDeploy = JSON.parse(responses[5].result.content[0].text);
+    const deploySyms = ctxDeploy.code.map(c => `${c.path}#${c.symbol}`);
+    assert.ok(deploySyms.includes("infra/release.sh#release_ref") && deploySyms.includes("infra/release.sh#wait_ready"), `Expected release_ref + callee wait_ready, got ${JSON.stringify(deploySyms)}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
