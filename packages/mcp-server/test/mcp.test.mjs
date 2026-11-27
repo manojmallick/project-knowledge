@@ -1003,6 +1003,15 @@ test("Item 3a-2: client-bench harness schedules balanced alternating arms, blind
   assert.equal(stats.totalInputTokens, 1335);
   assert.equal(stats.outputTokens, 60);
 
+  const metricsMd = mod.formatClientMetricsMarkdown({
+    generatedAt: "2026-11-27T00:00:00Z",
+    model: "claude-sonnet-5-5",
+    toolMode: "inline",
+    byArm: { without_pk_mcp: stats, with_pk_mcp: stats },
+    runs: [{ runIndex: 1, task: 1, repeat: 1, arm: "with_pk_mcp", status: "success", retried: false }],
+  });
+  assert.match(metricsMd, /- None \(`0` failed\/retried attempts\)\./);
+
   // Dry-run against a minimal temp repo must scrub excluded context files and verify pk-mcp health with 0 LLM calls
   const repoDir = mkdtempSync(join(tmpdir(), "mcp-client-bench-repo-"));
   const outRoot = mkdtempSync(join(tmpdir(), "mcp-client-bench-out-"));

@@ -100,10 +100,12 @@ Key operational limits:
 
 ## Real-client test
 
-- **Setup:** `claude-sonnet-5-5`, 5 read-only code questions on a scratch copy of SigMap, 15 runs per arm (`with pk-mcp` vs `without pk-mcp`), without `AGENTS.md` or `CLAUDE.md` guidance.
-- **Result:** The model called `pk-mcp` **0/15** times. All **30** answers scored **2/2**.
-- **Tokens & overhead:** No token or accuracy benefit was shown (`552,169` total input / `18,528` output tokens vs `569,778` total input / `20,090` output tokens across 15 runs per arm). Connecting the server appeared to add about 460 input tokens per turn.
-- **Limits:** One model, one repo, easy tasks, `gen-context.js` removed, and answers scored by Claude.
+- **Post-fix inline test (`ENABLE_TOOL_SEARCH=false`):** On the same 5 read-only SigMap questions (`27e6c0c6`, `claude-sonnet-5-5`, 15 runs per arm with alternating arm order, `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, `--strict-mcp-config`, no `AGENTS.md`/`CLAUDE.md` guidance):
+  - **Adoption & accuracy:** The model used `pk-mcp` in **15/15** (`100%`) MCP runs (`28` total MCP calls across all 3 tools); all **30** blinded answers scored **2/2**.
+  - **Totals (15 runs per arm):** `505,081` vs `633,341` total input tokens (`-20.3%`), `16,902` vs `20,368` output tokens (`-17.0%`), `48` vs `62` tool calls (`-22.6%`), and `$0.4823` vs `$0.6220` (`-22.5%`).
+  - **Per-task variance (including worse cases):** Saved tokens on Task 3 daemon lifecycle (`-58.1%`, `4` vs `14` calls), Task 1 scanner (`-24.0%`), and Task 4 evidence pack (`-23.8%`), was nearly flat on Task 5 global cache pruning (`+2.5%`, where caller grep was still needed), and used **more** tokens on Task 2 exact constant lookup `OWNED_WALK_MAX_DEPTH` (`+18.6%`, `9` vs `6` calls) where direct `Grep` suffices.
+- **Pre-fix baseline (deferred `ToolSearch` hidden):** In the earlier pre-fix trial (`--tools "Read,Grep,Glob"` without `ENABLE_TOOL_SEARCH=false`), the model called `pk-mcp` **0/15** times, all **30** scored **2/2**, and connecting the idle server showed no benefit (`552,169` vs `569,778` total input tokens, ~`460` input tokens overhead per turn).
+- **Limits:** One model, one repo, read-only tasks, `gen-context.js` stripped, and blinded answers scored by Claude (`bench/client-bench.mjs`).
 
 ---
 

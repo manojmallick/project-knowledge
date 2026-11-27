@@ -138,7 +138,7 @@ export function formatClientMetricsMarkdown(report) {
   );
   const failures = report.runs.filter(r => r.status !== "success" || r.retried);
   const failLines = failures.length === 0
-    ? "- None (`0` failed/retried attempts)."
+    ? ["- None (`0` failed/retried attempts)."]
     : failures.map(r => `- Run #${r.runIndex} (T${r.task} R${r.repeat} \`${r.arm}\`): status=${r.status}, retried=${r.retried}${r.error ? ` (${r.error})` : ""}`);
 
   return [
@@ -246,6 +246,7 @@ function invokeClaudeRun({ claudeBin, cwd, mcpConfigPath, mcpEnv, arm, prompt, m
     maxBuffer: 20 * 1024 * 1024,
     env: { ...process.env, ...mcpEnv },
   });
+  let initEvt = null;
   let resultEvt = null;
   const toolCounts = {};
   let pkMcpCalls = 0;
@@ -254,7 +255,9 @@ function invokeClaudeRun({ claudeBin, cwd, mcpConfigPath, mcpEnv, arm, prompt, m
     if (!line.trim()) continue;
     let evt;
     try { evt = JSON.parse(line); } catch { continue; }
-    if (evt.type === "assistant" && Array.isArray(evt.message?.content)) {
+    if (evt.type === "system" && evt.subtype === "init") {
+      initEvt = evt;
+    } else if (evt.type === "assistant" && Array.isArray(evt.message?.content)) {
       for (const block of evt.message.content) {
         if (block.type === "tool_use" && block.name) {
           toolCounts[block.name] = (toolCounts[block.name] ?? 0) + 1;
@@ -266,17 +269,30 @@ function invokeClaudeRun({ claudeBin, cwd, mcpConfigPath, mcpEnv, arm, prompt, m
       resultEvt = evt;
     }
   }
-  const u = resultEvt?.usage ?? {};
+  if (!resultEvt || resultEvt.is_error || resultEvt.subtype === "error_during_execution") {
+    throw new Error(`Claude run returned error result: ${resultEvt?.result ?? resultEvt?.subtype ?? "missing result event"}`);
+  }
+  const u = resultEvt.usage ?? {};
   return {
-    answer: resultEvt?.result ?? "",
+    answer: resultEvt.result ?? "",
     inputTokens: u.input_tokens ?? 0,
     cacheWriteTokens: u.cache_creation_input_tokens ?? 0,
     cacheReadTokens: u.cache_read_input_tokens ?? 0,
     outputTokens: u.output_tokens ?? 0,
-    costUsd: resultEvt?.total_cost_usd ?? 0,
+    costUsd: resultEvt.total_cost_usd ?? 0,
+    numTurns: resultEvt.num_turns ?? 0,
+    durationMs: resultEvt.duration_ms ?? 0,
     toolCalls: totalToolCalls,
     pkMcpCalls,
     toolCounts,
+    initCheck: initEvt
+      ? {
+          tools: initEvt.tools ?? [],
+          mcpServers: initEvt.mcp_servers ?? [],
+          plugins: initEvt.plugins ?? [],
+          permissionDenials: resultEvt.permission_denials ?? [],
+        }
+      : null,
   };
 }
 
@@ -359,6 +375,7 @@ async function main() {
       const taskObj = tasks.find(t => t.task === item.task) ?? tasks[item.task - 1];
       const answerId = randomBytes(6).toString("hex");
       const cwd = item.arm === "with_pk_mcp" ? mcpDir : baselineDir;
+      console.error(`[${item.runIndex}/${schedule.length}] T${item.task} R${item.repeat} ${item.arm}...`);
       let telemetry;
       let status = "success";
       let retried = false;
@@ -402,8 +419,11 @@ async function main() {
         cacheReadTokens: telemetry?.cacheReadTokens ?? 0,
         outputTokens: telemetry?.outputTokens ?? 0,
         toolCalls: telemetry?.toolCalls ?? 0,
+        numTurns: telemetry?.numTurns ?? 0,
+        durationMs: telemetry?.durationMs ?? 0,
         costUsd: telemetry?.costUsd ?? 0,
         toolCounts: telemetry?.toolCounts ?? {},
+        ...(telemetry?.initCheck ? { initCheck: telemetry.initCheck } : {}),
       });
     }
 
