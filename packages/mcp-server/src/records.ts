@@ -695,6 +695,8 @@ export async function buildProjectContext(
   if (runCodeSearch) {
     const queryWords = new Set(query.toLowerCase().match(/[a-z0-9_]+/g) ?? []);
     const queryRawWords = new Set(query.match(/[a-zA-Z0-9_]+/g) ?? []);
+    const queryAllCaps = new Set((query.match(/\b[A-Z][A-Z0-9_]{1,}\b/g) ?? []).map(w => w.toLowerCase()));
+    const queryWantsTests = /\b(?:tests?|specs?|fixtures?|mocks?|e2e|assert(?:s|ions?)?|expect)\b/i.test(query);
     const qTokArr = [...qTokens];
     const queryCallSet = new Set([...query.matchAll(/\b([a-zA-Z_][a-zA-Z0-9_]*)\s*\(/g)].map(m => m[1].toLowerCase()));
     const { candidates, skipped: runtimeSkipped } = await queryCandidateFiles(realRoot, resolvedFiles, qTokens, query);
@@ -708,6 +710,8 @@ export async function buildProjectContext(
 
     for (const { rel, abs, ast } of candidates) {
       const pathTokenSet = ast.pathTokenSet;
+      const isDampedTestFile =
+        !queryWantsTests && /(?:^|\/)(?:__tests__|tests?|e2e|fixtures?)\/|\.(?:test|spec)\.[a-z0-9]+$/i.test(rel);
       for (const sym of ast.symbols) {
         const symLower = sym.symbol.toLowerCase();
         const allowExact = sym.symbol.length >= 3 || (sym.symbol.length === 2 && !SHORT_STOPWORDS.has(symLower));
@@ -757,14 +761,20 @@ export async function buildProjectContext(
         }
 
         if (sym.parent && !exactMatch) continue; // Nested methods surface unless explicitly named
-        const isSpecificIdent =
+        const allCapsCaseConflict = exactMatch && !exactCase && /[a-z]/.test(sym.symbol) && queryAllCaps.has(symLower);
+        const rawSpecific =
           /^[A-Z]/.test(sym.symbol) ||
           /[_A-Z.]/.test(sym.symbol.slice(1)) ||
           queryCallSet.has(symLower) ||
           (sym.symbol.length >= 5 && !COMMON_PROSE_SYMBOLS.has(symLower));
-        const exactBonus = exactMatch ? (isSpecificIdent ? 12 : bodyMatched + pathMatched > 0 ? 4 : 1.5) : 0;
-        const score = exactBonus + symScore + pathScore + bodyScore;
-        const rankScore = score + (exactMatch && exactCase ? (isSpecificIdent ? 8 : 1) : 0);
+        const isSpecificIdent = rawSpecific && !allCapsCaseConflict && !(isDampedTestFile && !/[A-Z_.]/.test(sym.symbol));
+        const exactBonus = exactMatch && !allCapsCaseConflict
+          ? (isSpecificIdent ? 12 : bodyMatched + pathMatched > 0 ? 4 : 1.5)
+          : 0;
+        const rawScore = exactBonus + symScore + pathScore + bodyScore;
+        const dampFactor = isDampedTestFile ? 0.5 : 1;
+        const score = rawScore * dampFactor;
+        const rankScore = (rawScore + (exactMatch && exactCase && !allCapsCaseConflict ? (isSpecificIdent ? 8 : 1) : 0)) * dampFactor;
         if ((exactMatch && exactBonus >= 10) || matchedConcepts >= 2 || (qTokArr.length <= 1 && matchedConcepts >= 1 && score >= 1)) {
           symbolCandidates.push({ file: rel, entry: sym, score, rankScore, abs, exactBonus });
         }

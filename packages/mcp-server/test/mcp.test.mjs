@@ -1045,3 +1045,80 @@ test("Item 3a-2: client-bench harness schedules balanced alternating arms, blind
     rmSync(outRoot, { recursive: true, force: true });
   }
 });
+
+test("Hardening (real-world full-stack): Bash heredoc/case fallback, all-caps HTTP verb guard, and production-over-test damping", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mcp-fullstack-"));
+  try {
+    mkdirSync(join(dir, "scripts"), { recursive: true });
+    mkdirSync(join(dir, "src/utils"), { recursive: true });
+    mkdirSync(join(dir, "src/features/post"), { recursive: true });
+    mkdirSync(join(dir, "tests"), { recursive: true });
+    writeFileSync(join(dir, "PROJECT.md"), "---\nschema: \"project-records/v1\"\nkind: \"project\"\nid: \"fullstack\"\n---\n# Fullstack\n");
+
+    writeFileSync(join(dir, "scripts/snapshot.sh"), [
+      "#!/usr/bin/env bash",
+      "log() { printf '%s\\n' \"$*\"; }",
+      "load_env() {",
+      "  case \"$1\" in",
+      "    prod) echo production ;;",
+      "    *) echo dev ;;",
+      "  esac",
+      "}",
+      "update_snapshot() {",
+      "  cat <<EOF",
+      "Updating snapshot archive",
+      "EOF",
+      "  tool store file update",
+      "}",
+    ].join("\n") + "\n");
+
+    writeFileSync(join(dir, "src/features/post/types.ts"), "export type Post = { id: string; title: string };\n");
+    writeFileSync(join(dir, "src/utils/update-check.ts"), [
+      "export function findBlockedKeys(q: Record<string, unknown>) {",
+      "  return Object.keys(q).filter(k => k === 'id');",
+      "}",
+      "export function checkPlainUpdate(req: Record<string, unknown>) {",
+      "  return findBlockedKeys(req);",
+      "}",
+    ].join("\n") + "\n");
+    writeFileSync(join(dir, "tests/update-check.test.mjs"), [
+      "const update = () => ({ ok: true });",
+      "const validation = () => ({ valid: true });",
+      "export { update, validation };",
+    ].join("\n") + "\n");
+
+    writeFileSync(join(dir, "knowledge-project.json"), JSON.stringify({
+      schema: "knowledge-project/v1",
+      projectId: "fullstack",
+      codeFiles: [
+        "scripts/snapshot.sh",
+        "src/features/post/types.ts",
+        "src/utils/update-check.ts",
+        "tests/update-check.test.mjs",
+      ],
+    }));
+
+    const responses = await runMcpSession(dir, [
+      { name: "get_file_outline", arguments: { path: "scripts/snapshot.sh" } },
+      { name: "get_project_context", arguments: { query: "How does snapshot.sh update_snapshot work?" } },
+      { name: "get_project_context", arguments: { query: "How does checkPlainUpdate restrict POST /api/update and reject keys?" } },
+    ]);
+
+    assert.equal(responses[2].result.isError, undefined, `Bash outline must not throw WASM error, got ${responses[2].result.content[0].text}`);
+    const shOutline = JSON.parse(responses[2].result.content[0].text);
+    const shSyms = shOutline.symbols.map(s => s.symbol);
+    assert.ok(shSyms.includes("log") && shSyms.includes("load_env") && shSyms.includes("update_snapshot"), `Expected extracted bash functions, got ${JSON.stringify(shSyms)}`);
+
+    const shCtx = JSON.parse(responses[3].result.content[0].text);
+    assert.equal(shCtx.skippedFiles, undefined, `Bash scripts must not be skipped, got ${JSON.stringify(shCtx.skippedFiles)}`);
+    assert.ok(shCtx.code.some(c => c.path === "scripts/snapshot.sh" && c.symbol === "update_snapshot"), `Expected snapshot.sh#update_snapshot, got ${JSON.stringify(shCtx.code.map(c => c.symbol))}`);
+
+    const upCtx = JSON.parse(responses[4].result.content[0].text);
+    const upSyms = upCtx.code.map(c => `${c.path}#${c.symbol}`);
+    assert.ok(upSyms.includes("src/utils/update-check.ts#checkPlainUpdate"), `Expected checkPlainUpdate, got ${JSON.stringify(upSyms)}`);
+    assert.ok(!upSyms.includes("src/features/post/types.ts#Post"), `Must not promote mixed-case Post from uppercase POST verb, got ${JSON.stringify(upSyms)}`);
+    assert.ok(!upSyms.includes("tests/update-check.test.mjs#update"), `Test file helper update must be damped below prod code, got ${JSON.stringify(upSyms)}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

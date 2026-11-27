@@ -439,6 +439,94 @@ async function extractTreeSitterSymbols(ext: string, text: string): Promise<Symb
   return symbols.sort((a, b) => a.start - b.start || a.symbol.localeCompare(b.symbol));
 }
 
+function extractShellFallbackSymbols(text: string): SymbolEntry[] {
+  const lines = text.split(/\r?\n/);
+  const symbols: SymbolEntry[] = [];
+  const fnRe = /^\s*(?:function\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s*\(\s*\))?|([A-Za-z_][A-Za-z0-9_]*)\s*\(\s*\))\s*\{/;
+  const heredocRe = /<<(-?)\s*(?:['"]([A-Za-z_][A-Za-z0-9_]*)['"]|([A-Za-z_][A-Za-z0-9_]*))/;
+
+  let heredocEnd: { delim: string; stripTabs: boolean } | null = null;
+  let active: { symbol: string; start: number; depth: number } | null = null;
+
+  const scanLineBraces = (line: string): { opens: number; closes: number; heredoc?: { delim: string; stripTabs: boolean } } => {
+    let inSingle = false;
+    let inDouble = false;
+    let escaped = false;
+    let opens = 0;
+    let closes = 0;
+    let codePrefixEnd = line.length;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (escaped) { escaped = false; continue; }
+      if (inSingle) {
+        if (ch === "'") inSingle = false;
+        continue;
+      }
+      if (inDouble) {
+        if (ch === "\\") escaped = true;
+        else if (ch === '"') inDouble = false;
+        continue;
+      }
+      if (ch === "\\") { escaped = true; continue; }
+      if (ch === "'") { inSingle = true; continue; }
+      if (ch === '"') { inDouble = true; continue; }
+      if (ch === "#" && (i === 0 || /\s/.test(line[i - 1]))) {
+        codePrefixEnd = i;
+        break;
+      }
+      if (ch === "{") opens++;
+      else if (ch === "}") closes++;
+    }
+    const hm = heredocRe.exec(line.slice(0, codePrefixEnd));
+    const heredoc = hm ? { delim: hm[2] || hm[3], stripTabs: hm[1] === "-" } : undefined;
+    return { opens, closes, heredoc };
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (heredocEnd) {
+      const candidate = heredocEnd.stripTabs ? line.replace(/^\t+/, "") : line;
+      if (candidate === heredocEnd.delim) heredocEnd = null;
+      continue;
+    }
+
+    if (!active) {
+      const m = fnRe.exec(line);
+      if (m) {
+        const symName = m[1] || m[2];
+        const scan = scanLineBraces(line);
+        const depth = scan.opens - scan.closes;
+        if (depth <= 0) {
+          const body = lines.slice(i, i + 1).join("\n");
+          symbols.push({ symbol: symName, kind: "function", start: i + 1, end: i + 1, calls: extractCallsFromText(body, symName) });
+        } else {
+          active = { symbol: symName, start: i + 1, depth };
+        }
+        if (scan.heredoc) heredocEnd = scan.heredoc;
+        continue;
+      }
+    }
+
+    const scan = scanLineBraces(line);
+    if (active) {
+      active.depth += scan.opens - scan.closes;
+      if (active.depth <= 0) {
+        const body = lines.slice(active.start - 1, i + 1).join("\n");
+        symbols.push({
+          symbol: active.symbol,
+          kind: "function",
+          start: active.start,
+          end: i + 1,
+          calls: extractCallsFromText(body, active.symbol),
+        });
+        active = null;
+      }
+    }
+    if (scan.heredoc) heredocEnd = scan.heredoc;
+  }
+  return symbols;
+}
+
 export async function getFileAst(absPath: string, relPath: string): Promise<FileAstCache> {
   const st = statSync(absPath);
   if (st.size > MAX_CODE_FILE_BYTES) {
@@ -468,7 +556,15 @@ export async function getFileAst(absPath: string, relPath: string): Promise<File
   if ([".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"].includes(ext)) {
     symbols = extractTsSymbols(relPath, text);
   } else if (TS_LANG_SPECS[ext]) {
-    symbols = await extractTreeSitterSymbols(ext, text);
+    try {
+      symbols = await extractTreeSitterSymbols(ext, text);
+    } catch (err) {
+      if (ext === ".sh" || ext === ".bash") {
+        symbols = extractShellFallbackSymbols(text);
+      } else {
+        throw err;
+      }
+    }
   }
   const lines = text.split(/\r?\n/);
   const pathTokens = tokenizeText(relPath);
