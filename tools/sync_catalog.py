@@ -3,15 +3,17 @@
 
 Scans configured sourceRoots for supported code files (.ts, .tsx, .js, .jsx,
 .mjs, .cjs, .py, .go, .rs, .java, .c, .h, .cpp, .sh, .bash), updates
-codeFiles in knowledge-project.json in sorted order (skipping symlinks and
-files > 256 KiB), and preserves all other fields.
+codeFiles in knowledge-project.json in sorted order (skipping symlinks,
+binary files, files > 1 MiB, or single lines > 16 KiB), and preserves all other fields.
 """
 import argparse
 import json
 import sys
 from pathlib import Path
+from typing import Optional
 
-MAX_FILE_BYTES = 256 * 1024
+MAX_CODE_FILE_BYTES = 1024 * 1024
+MAX_CODE_LINE_BYTES = 16 * 1024
 
 SUPPORTED_EXTENSIONS = {
     ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs",
@@ -23,6 +25,20 @@ IGNORE_DIRS = {
     ".pytest_cache", ".tox", "dist", "build", ".mypy_cache",
     ".next", ".nuxt", "coverage", ".coverage",
 }
+
+
+def _check_code_file_limits(path: Path) -> Optional[str]:
+    size = path.stat().st_size
+    if size > MAX_CODE_FILE_BYTES:
+        return ">1 MiB"
+    raw = path.read_bytes()
+    if b"\x00" in raw:
+        return "binary"
+    if len(raw) > MAX_CODE_LINE_BYTES:
+        for line in raw.splitlines():
+            if len(line) > MAX_CODE_LINE_BYTES:
+                return ">16 KiB line"
+    return None
 
 
 def sync_catalog(project_root: Path, max_files: int = None):
@@ -68,8 +84,9 @@ def sync_catalog(project_root: Path, max_files: int = None):
                     skipped_symlinks.append(rel)
                 continue
             if p.is_file() and p.suffix.lower() in SUPPORTED_EXTENSIONS:
-                if p.stat().st_size > MAX_FILE_BYTES:
-                    skipped_oversized.append(rel)
+                skip_reason = _check_code_file_limits(p)
+                if skip_reason:
+                    skipped_oversized.append((skip_reason, rel))
                     continue
                 found_files.append(rel)
 
@@ -92,8 +109,8 @@ def sync_catalog(project_root: Path, max_files: int = None):
         print(f"  + {f}")
     for s in sorted(skipped_symlinks):
         print(f"  - skipped (symlink): {s}")
-    for s in sorted(skipped_oversized):
-        print(f"  - skipped (>256 KiB): {s}")
+    for reason, s in sorted(skipped_oversized, key=lambda x: x[1]):
+        print(f"  - skipped ({reason}): {s}")
 
 
 if __name__ == "__main__":

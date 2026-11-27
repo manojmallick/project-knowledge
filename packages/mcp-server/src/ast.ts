@@ -36,7 +36,57 @@ export interface RepoSearchIndex {
   skippedFiles: Map<string, string>;
 }
 
-const MAX_INDEXABLE_BYTES = 256 * 1024;
+export const MAX_CODE_FILE_BYTES = 1024 * 1024;
+export const MAX_CODE_LINE_BYTES = 16 * 1024;
+
+const codeContentValidationCache = new Map<string, { mtimeMs: number; ctimeMs: number; size: number; error?: string }>();
+
+/** Reject binary files, files > 1 MiB, and minified/single-line blobs with lines > 16 KiB. */
+export function checkCodeContentLimits(raw: Buffer, relPath: string): void {
+  if (raw.length > MAX_CODE_FILE_BYTES) {
+    throw new Error(`File exceeds 1 MiB limit: ${relPath}`);
+  }
+  if (raw.includes(0)) {
+    throw new Error(`Binary file not supported: ${relPath}`);
+  }
+  if (raw.length > MAX_CODE_LINE_BYTES) {
+    let start = 0;
+    while (start < raw.length) {
+      const nl = raw.indexOf(10, start);
+      const end = nl === -1 ? raw.length : nl;
+      if (end - start > MAX_CODE_LINE_BYTES) {
+        throw new Error(`Line exceeds 16 KiB limit: ${relPath}`);
+      }
+      if (nl === -1) break;
+      start = nl + 1;
+    }
+  }
+}
+
+export function validateCodeFileContent(
+  absPath: string,
+  relPath: string,
+  st: { size: number; mtimeMs: number; ctimeMs: number },
+  alwaysCheckBinary: boolean,
+): void {
+  if (st.size > MAX_CODE_FILE_BYTES) {
+    throw new Error(`File exceeds 1 MiB limit: ${relPath}`);
+  }
+  if (!alwaysCheckBinary && st.size <= MAX_CODE_LINE_BYTES) return;
+  const cached = codeContentValidationCache.get(absPath);
+  if (cached && cached.mtimeMs === st.mtimeMs && cached.ctimeMs === st.ctimeMs && cached.size === st.size) {
+    if (cached.error) throw new Error(cached.error);
+    return;
+  }
+  let errorMsg: string | undefined;
+  try {
+    checkCodeContentLimits(readFileSync(absPath), relPath);
+  } catch (err) {
+    errorMsg = err instanceof Error ? err.message : String(err);
+  }
+  codeContentValidationCache.set(absPath, { mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, size: st.size, error: errorMsg });
+  if (errorMsg) throw new Error(errorMsg);
+}
 
 const repoIndexes = new Map<string, RepoSearchIndex>();
 
@@ -391,6 +441,9 @@ async function extractTreeSitterSymbols(ext: string, text: string): Promise<Symb
 
 export async function getFileAst(absPath: string, relPath: string): Promise<FileAstCache> {
   const st = statSync(absPath);
+  if (st.size > MAX_CODE_FILE_BYTES) {
+    throw new Error(`File exceeds 1 MiB limit: ${relPath}`);
+  }
   const existing = cache.get(absPath);
   if (
     existing &&
@@ -400,7 +453,9 @@ export async function getFileAst(absPath: string, relPath: string): Promise<File
   ) {
     return existing;
   }
-  const text = readFileSync(absPath, "utf8");
+  const raw = readFileSync(absPath);
+  checkCodeContentLimits(raw, relPath);
+  const text = raw.toString("utf8");
   const digest = sha256(text);
   if (existing && existing.sha256 === digest) {
     existing.mtimeMs = st.mtimeMs;
@@ -429,7 +484,7 @@ export async function getFileAst(absPath: string, relPath: string): Promise<File
       commentLines++;
     }
     const sliceEnd = Math.min(lines.length, sym.end, sym.start + 99);
-    const bodyText = lines.slice(commentStart, sliceEnd).join(" ");
+    const bodyText = lines.slice(sym.start - 1, sliceEnd).concat(lines.slice(commentStart, sym.start - 1)).join(" ");
     const symBodyToks = tokenizeText(bodyText).slice(0, 64);
     sym.bodyTokens = symBodyToks;
     for (const t of sym.tokens) tokenSet.add(t);
@@ -513,9 +568,9 @@ export async function queryCandidateFiles(
         continue;
       }
     }
-    if (size > MAX_INDEXABLE_BYTES) {
+    if (size > MAX_CODE_FILE_BYTES) {
       evictFile(idx, rel, abs);
-      idx.skippedFiles.set(rel, `File exceeds 256 KiB limit: ${rel}`);
+      idx.skippedFiles.set(rel, `File exceeds 1 MiB limit: ${rel}`);
       continue;
     }
     const prev = idx.fileMeta.get(rel);
@@ -542,9 +597,15 @@ export async function queryCandidateFiles(
       idx.fileSyms.set(rel, symNames);
       idx.fileMeta.set(rel, { abs, mtimeMs: ast.mtimeMs, ctimeMs: ast.ctimeMs, size: ast.size });
       if (!prev) knownCount++;
-    } catch {
+    } catch (err) {
       evictFile(idx, rel, abs);
-      idx.skippedFiles.set(rel, `Unparseable or unreadable catalogued file: ${rel}`);
+      const msg = err instanceof Error ? err.message : "";
+      idx.skippedFiles.set(
+        rel,
+        /^(?:File exceeds (?:1 MiB|256 KiB) limit|Line exceeds 16 KiB limit|Binary file not supported): /.test(msg)
+          ? msg
+          : `Unparseable or unreadable catalogued file: ${rel}`,
+      );
     }
   }
 

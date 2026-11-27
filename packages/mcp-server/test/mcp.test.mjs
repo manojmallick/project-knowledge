@@ -536,34 +536,56 @@ test("Step 2 A: external benchmark pins commits, ignores reports/, compares vs c
   assert.match(md, /0 full \/ 1 partial \/ 1 fail/);
 });
 
-test("Before Part B #2: get_project_context reports skipped catalogued files (over 256 KiB / missing) with reason", async () => {
+test("Before Part B #2: get_project_context indexes 280 KiB multi-line source files and skips single-line > 16 KiB, > 1 MiB, or missing files", async () => {
   const dir = mkdtempSync(join(tmpdir(), "mcp-skipped-"));
   try {
     mkdirSync(join(dir, "src"), { recursive: true });
     writeFileSync(join(dir, "PROJECT.md"), "---\nschema: \"project-records/v1\"\nkind: \"project\"\nid: \"skipped\"\n---\n# Skipped\n");
     writeFileSync(join(dir, "src/small.ts"), "export function helloWorld() { return 'ok'; }\n");
+    const bigPyLines = Array.from({ length: 6500 }, (_, i) => `def helper_${i}():\n    return ${i}  # padding text for multi-line source size`).concat([
+      "class APIRouter:",
+      "    def include_router(self, router):",
+      "        return router",
+    ]);
+    writeFileSync(join(dir, "src/large_multiline.py"), bigPyLines.join("\n") + "\n");
     writeFileSync(join(dir, "src/huge.py"), "def oversizedTarget():\n    pass\n# " + "a".repeat(270 * 1024) + "\n");
+    const overMibLines = Array.from({ length: 12000 }, (_, i) => `export const item_${i} = "${"x".repeat(90)}";`);
+    writeFileSync(join(dir, "src/over_mib.ts"), overMibLines.join("\n") + "\n");
     writeFileSync(join(dir, "knowledge-project.json"), JSON.stringify({
       schema: "knowledge-project/v1",
       projectId: "skipped",
-      codeFiles: ["src/small.ts", "src/huge.py", "src/missing.ts"],
+      codeFiles: ["src/small.ts", "src/large_multiline.py", "src/huge.py", "src/over_mib.ts", "src/missing.ts"],
     }));
 
     const responses = await runMcpSession(dir, [
-      { name: "get_project_context", arguments: { query: "Where is oversizedTarget or helloWorld?" } },
-      { name: "get_project_context", arguments: { query: "Where is oversizedTarget or helloWorld?" } },
+      { name: "get_project_context", arguments: { query: "Where is APIRouter or helloWorld?" } },
+      { name: "get_project_context", arguments: { query: "Where is APIRouter or helloWorld?" } },
+      { name: "get_file_outline", arguments: { path: "src/large_multiline.py", limit: 10, offset: 6495 } },
+      { name: "read_code_range", arguments: { path: "src/large_multiline.py", start: 13001, end: 13003 } },
+      { name: "read_code_range", arguments: { path: "src/huge.py", start: 1, end: 2 } },
+      { name: "get_file_outline", arguments: { path: "src/over_mib.ts" } },
     ]);
 
     for (const idx of [2, 3]) {
       const ctx = JSON.parse(responses[idx].result.content[0].text);
       assert.ok(ctx.code.some(c => c.symbol === "helloWorld"), "small.ts should still work");
+      assert.ok(ctx.code.some(c => c.path === "src/large_multiline.py" && c.symbol === "APIRouter"), `Expected 280 KiB multi-line Python APIRouter to be indexed, got ${JSON.stringify(ctx.code.map(c => `${c.path}#${c.symbol}`))}`);
       assert.ok(Array.isArray(ctx.skippedFiles), "skippedFiles array must be present");
-      const huge = ctx.skippedFiles.find(s => s.path === "src/huge.py");
+      const hugeLine = ctx.skippedFiles.find(s => s.path === "src/huge.py");
+      const overMib = ctx.skippedFiles.find(s => s.path === "src/over_mib.ts");
       const missing = ctx.skippedFiles.find(s => s.path === "src/missing.ts");
-      assert.ok(huge && /256 KiB/i.test(huge.reason), `Expected 256 KiB skip reason, got ${JSON.stringify(ctx.skippedFiles)}`);
+      assert.ok(hugeLine && /16 KiB/i.test(hugeLine.reason), `Expected 16 KiB line limit skip reason, got ${JSON.stringify(ctx.skippedFiles)}`);
+      assert.ok(overMib && /1 MiB/i.test(overMib.reason), `Expected 1 MiB limit skip reason, got ${JSON.stringify(ctx.skippedFiles)}`);
       assert.ok(missing && /missing/i.test(missing.reason), `Expected missing reason, got ${JSON.stringify(ctx.skippedFiles)}`);
       assert.ok(!missing.reason.includes(dir), "Skip reason must not expose host temp directory path");
     }
+    assert.equal(responses[4].result.isError, undefined, "280 KiB multi-line file outline must succeed");
+    const outline = JSON.parse(responses[4].result.content[0].text);
+    assert.ok(outline.totalSymbols >= 6500, `Expected full outline of 280 KiB multi-line file, got ${outline.totalSymbols}`);
+    assert.equal(responses[5].result.isError, undefined, "280 KiB multi-line read_code_range must succeed");
+    assert.match(JSON.parse(responses[5].result.content[0].text).text, /class APIRouter/);
+    assert.equal(responses[6].result.isError, true, "Single-line > 16 KiB file read_code_range must fail");
+    assert.equal(responses[7].result.isError, true, "> 1 MiB file get_file_outline must fail");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -792,6 +814,95 @@ test("Item 1b: body/JSDoc indexing, stemming, and IDF weighting find exact targe
     const shortSyms = shortSym.code.map(c => c.symbol);
     assert.ok(shortSyms.includes("Ky"), `Expected short PascalCase Ky class, got ${JSON.stringify(shortSyms)}`);
     assert.ok(shortSyms.includes("retry"), `Expected explicit 5-char retry symbol, got ${JSON.stringify(shortSyms)}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Item 2: enclosing block dedup, exact-anchor priority over Step 4 callees, and case-sensitive exact tiebreak", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mcp-item2-rank-"));
+  try {
+    mkdirSync(join(dir, "src"), { recursive: true });
+    writeFileSync(join(dir, "PROJECT.md"), "---\nschema: \"project-records/v1\"\nkind: \"project\"\nid: \"item2-rank\"\n---\n# Item2\n");
+
+    writeFileSync(join(dir, "src/smart-router.ts"), [
+      "export class SmartRouter {",
+      "  private routes: string[] = [];",
+      "  match(method: string, path: string) {",
+      "    return this.routes.find(r => r === `${method}:${path}`);",
+      "  }",
+      "  add(method: string, path: string) {",
+      "    this.routes.push(`${method}:${path}`);",
+      "  }",
+      "}",
+    ].join("\n") + "\n");
+
+    writeFileSync(join(dir, "src/gin.go"), [
+      "package gin",
+      "type Engine struct { trees int }",
+      "func New() *Engine { return newEngineConfig(1) }",
+      "func (e *Engine) ServeHTTP(w int, req int) {",
+      "  helperOne(w)",
+      "  helperTwo(req)",
+      "  helperThree(w + req)",
+      "}",
+      "func helperOne(x int) int { return x + 1 }",
+      "func helperTwo(x int) int { return x + 2 }",
+      "func helperThree(x int) int { return x + 3 }",
+    ].join("\n") + "\n");
+
+    writeFileSync(join(dir, "src/other.go"), [
+      "package gin",
+      "func New() int { return 0 }",
+    ].join("\n") + "\n");
+
+    writeFileSync(join(dir, "src/routergroup.go"), [
+      "package gin",
+      "type RouterGroup struct { base string }",
+      "func (g *RouterGroup) Handle(method string, path string) { g.addRoute(method, path) }",
+      "func (g *RouterGroup) addRoute(method string, path string) { _ = method + path }",
+    ].join("\n") + "\n");
+
+    writeFileSync(join(dir, "src/internal_handler.go"), [
+      "package gin",
+      "func handle(method string) string { return method }",
+    ].join("\n") + "\n");
+
+    writeFileSync(join(dir, "knowledge-project.json"), JSON.stringify({
+      schema: "knowledge-project/v1",
+      projectId: "item2-rank",
+      codeFiles: [
+        "src/smart-router.ts",
+        "src/gin.go",
+        "src/other.go",
+        "src/routergroup.go",
+        "src/internal_handler.go",
+      ],
+    }));
+
+    const responses = await runMcpSession(dir, [
+      { name: "get_project_context", arguments: { query: "How does SmartRouter match routes?" } },
+      { name: "get_project_context", arguments: { query: "Where is Engine or ServeHTTP or New in gin?" } },
+      { name: "get_project_context", arguments: { query: "Where is RouterGroup Handle or addRoute?" } },
+    ]);
+
+    const hono = JSON.parse(responses[2].result.content[0].text);
+    const smartBlocks = hono.code.filter(c => c.path === "src/smart-router.ts");
+    assert.equal(smartBlocks.length, 1, `Expected SmartRouter without duplicate nested match block, got ${JSON.stringify(smartBlocks.map(c => c.symbol))}`);
+    assert.equal(smartBlocks[0].symbol, "SmartRouter");
+
+    const ginEngine = JSON.parse(responses[3].result.content[0].text);
+    const engineSyms = ginEngine.code.map(c => `${c.path}#${c.symbol}`);
+    assert.ok(engineSyms.includes("src/gin.go#Engine"), `Expected src/gin.go#Engine, got ${JSON.stringify(engineSyms)}`);
+    assert.ok(engineSyms.includes("src/gin.go#ServeHTTP"), `Expected src/gin.go#ServeHTTP, got ${JSON.stringify(engineSyms)}`);
+    assert.ok(engineSyms.includes("src/gin.go#New"), `Expected explicit New not starved by Step 4 callees or other.go#New, got ${JSON.stringify(engineSyms)}`);
+
+    const ginRouter = JSON.parse(responses[4].result.content[0].text);
+    const routerSyms = ginRouter.code.map(c => c.symbol);
+    assert.ok(routerSyms.includes("Handle"), `Expected case-exact Handle to beat lowercase handle, got ${JSON.stringify(routerSyms)}`);
+    const handleIdx = routerSyms.indexOf("Handle");
+    const lowerIdx = routerSyms.indexOf("handle");
+    assert.ok(lowerIdx === -1 || handleIdx < lowerIdx, `Expected Handle (${handleIdx}) ahead of handle (${lowerIdx})`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -15,7 +15,7 @@ code_refs: [{"path": "src/batch.py", "verified_hash": "905952f4f3c9"}]
 Whenever `src/batch.py` changes without updating the decision record:
 - `get_project_context` marks the record with `"stale": true` and `"staleReasons"`.
 - `python3 tools/check_record_drift.py --root . --strict` reports stale/missing/invalid paths and exits nonzero.
-- Missing or short (`< 8` hex chars) `verified_hash` values are also flagged as stale, and paths escaping the repo (`../`, symlinks, `> 256 KiB`) are rejected as invalid.
+- Missing or short (`< 8` hex chars) `verified_hash` values are also flagged as stale, and paths escaping the repo (`../`, symlinks, records `> 256 KiB`, code `> 1 MiB` or `> 16 KiB` per line) are rejected as invalid.
 
 After human review and updating the decision prose, refresh its pinned hash:
 

@@ -46,7 +46,7 @@ Using `examples/quickstart` or `packages/mcp-server/bench/fixtures/tsx-app`:
    ```sh
    node packages/mcp-server/dist/cli.js range src/WidgetCard.tsx 15 30 --project packages/mcp-server/bench/fixtures/tsx-app
    ```
-   Returns lines `15..30` (capped at `250` lines per read and `256 KiB` file size, restricted to catalogued files).
+   Returns lines `15..30` (capped at `250` lines per read, `1 MiB` / `16 KiB` per line for code files and `256 KiB` for records, restricted to catalogued files).
 
 ---
 

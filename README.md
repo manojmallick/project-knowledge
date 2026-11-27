@@ -91,7 +91,7 @@ See [docs/README.md](docs/README.md) or serve `docs/` locally for the full guide
 
 Key operational limits:
 - **Catalog-scoped reads only:** `get_file_outline` and `read_code_range` only access files listed in `knowledge-project.json` or canonical project records (`PROJECT.md`, `docs/project/`), blocking path traversal, symlinks, and uncatalogued files.
-- **Size & range caps:** Files over `256 KiB` are rejected; `read_code_range` accepts integer 1-indexed bounds spanning at most `250` lines.
+- **Size & range caps:** Records, config, and evidence files over `256 KiB` and catalogued code files over `1 MiB` (or binary / single lines over `16 KiB`) are rejected; `read_code_range` accepts integer 1-indexed bounds spanning at most `250` lines.
 - **Regex call scan for Tree-sitter:** Cross-file call hints in non-JS/TS languages scan identifiers before `(`, not resolved types.
 - **When to skip:** On tiny (`< 10`-file) repos, direct file reads often use fewer tokens than repeated `get_project_context` code queries; call `get_project_context` once for session handoff/drift warnings, or use `dedup: true` in follow-up calls.
 - **No auto-acceptance:** `check_record_drift.py` checks SHA-256 consistency, not semantic correctness; `tools/egm_review.py` appends review notes without changing `status: "proposed"` to `"accepted"`.

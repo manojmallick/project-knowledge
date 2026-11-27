@@ -1,14 +1,17 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync, type Stats } from "node:fs";
 import { isAbsolute, posix, resolve, sep } from "node:path";
 import {
   getFileAst,
   getIndexedFileCount,
   getTokenFileFreq,
   lookupExactSymbolFiles,
+  MAX_CODE_FILE_BYTES,
+  MAX_CODE_LINE_BYTES,
   queryCandidateFiles,
   sha256,
   tokenizeText,
+  validateCodeFileContent,
   type SymbolEntry,
 } from "./ast.js";
 
@@ -46,8 +49,12 @@ export interface OutlinePreview {
 }
 
 const MAX_FILE_BYTES = 256 * 1024;
+const CODE_EXTENSIONS = new Set([
+  ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs",
+  ".py", ".go", ".rs", ".java", ".c", ".h", ".cpp", ".sh", ".bash",
+]);
 
-export function safeLocalFile(root: string, relPath: string): string {
+function resolveVerifiedLocalPath(root: string, relPath: string): { abs: string; st: Stats } {
   const realRoot = realpathSync(root);
   if (
     !relPath ||
@@ -67,7 +74,18 @@ export function safeLocalFile(root: string, relPath: string): string {
   }
   const st = lstatSync(abs);
   if (!st.isFile()) throw new Error(`Not a file: ${relPath}`);
+  return { abs, st };
+}
+
+export function safeLocalFile(root: string, relPath: string): string {
+  const { abs, st } = resolveVerifiedLocalPath(root, relPath);
   if (st.size > MAX_FILE_BYTES) throw new Error(`File exceeds 256 KiB limit: ${relPath}`);
+  return abs;
+}
+
+export function safeLocalCodeFile(root: string, relPath: string): string {
+  const { abs, st } = resolveVerifiedLocalPath(root, relPath);
+  validateCodeFileContent(abs, relPath, st, true);
   return abs;
 }
 
@@ -79,8 +97,8 @@ export function resolveCatalogFile(root: string, relPath: string): string {
     records?: { path: string }[];
     evidenceFiles?: string[];
   };
-  const allowed = new Set<string>(["PROJECT.md"]);
-  for (const f of catalog.codeFiles ?? []) allowed.add(f);
+  const codeSet = new Set<string>(catalog.codeFiles ?? []);
+  const allowed = new Set<string>(["PROJECT.md", ...codeSet]);
   for (const r of catalog.records ?? []) {
     if (r.path) allowed.add(r.path);
   }
@@ -97,7 +115,7 @@ export function resolveCatalogFile(root: string, relPath: string): string {
   if (!allowed.has(relPath) && !/^docs\/project\/decisions\/[A-Za-z0-9_.-]+\.md$/.test(relPath)) {
     throw new Error(`File is not in knowledge-project.json catalog: ${relPath}`);
   }
-  return safeLocalFile(realRoot, relPath);
+  return codeSet.has(relPath) ? safeLocalCodeFile(realRoot, relPath) : safeLocalFile(realRoot, relPath);
 }
 
 function tokenize(text: string): Set<string> {
@@ -353,7 +371,8 @@ function checkRecordStaleness(root: string, text: string, dirtyFiles: Set<string
       const p = (ref as Record<string, unknown>).path as string;
       const expectedHash = (ref as Record<string, unknown>).verified_hash;
       try {
-        const abs = safeLocalFile(root, p);
+        const ext = posix.extname(p).toLowerCase();
+        const abs = CODE_EXTENSIONS.has(ext) ? safeLocalCodeFile(root, p) : safeLocalFile(root, p);
         if (typeof expectedHash !== "string" || !/^[0-9a-f]{8,}$/i.test(expectedHash)) {
           reasons.push(`short or missing verified_hash for ${p} (require >= 8 hex chars)`);
         } else {
@@ -435,7 +454,7 @@ function formatCatalogSkipReason(relPath: string, err: unknown): string {
   const code = (err as NodeJS.ErrnoException | undefined)?.code;
   if (code === "ENOENT") return `Missing catalogued file: ${relPath}`;
   if (code === "EACCES" || code === "EPERM") return `Unreadable catalogued file: ${relPath}`;
-  if (err instanceof Error && /^(?:Unsafe relative path|Path escapes project root|Symlink not supported|Not a file|File exceeds 256 KiB limit): /.test(err.message)) {
+  if (err instanceof Error && /^(?:Unsafe relative path|Path escapes project root|Symlink not supported|Not a file|File exceeds (?:256 KiB|1 MiB) limit|Line exceeds 16 KiB limit|Binary file not supported): /.test(err.message)) {
     return err.message;
   }
   return `Skipped catalogued file (${code ?? "error"}): ${relPath}`;
@@ -524,7 +543,8 @@ function getVerifiedCodeFiles(
       const st = lstatSync(entry.abs);
       if (st.isSymbolicLink()) throw new Error(`Symlink not supported: ${entry.rel}`);
       if (!st.isFile()) throw new Error(`Not a file: ${entry.rel}`);
-      if (st.size > MAX_FILE_BYTES) throw new Error(`File exceeds 256 KiB limit: ${entry.rel}`);
+      if (st.size > MAX_CODE_FILE_BYTES) throw new Error(`File exceeds 1 MiB limit: ${entry.rel}`);
+      if (st.size > MAX_CODE_LINE_BYTES) validateCodeFileContent(entry.abs, entry.rel, st, false);
       files.push({ rel: entry.rel, abs: entry.abs, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, size: st.size });
     } catch (err) {
       skipped.push({ path: entry.rel, reason: formatCatalogSkipReason(entry.rel, err) });
@@ -666,7 +686,7 @@ export async function buildProjectContext(
 
   // 2. O(k) Inverted-index symbol lookup across ALL cataloged files (no 64-file cap!)
   const codeFiles = catalog.codeFiles ?? [];
-  const symbolCandidates: { file: string; entry: SymbolEntry; score: number; abs: string; exactBonus: number }[] = [];
+  const symbolCandidates: { file: string; entry: SymbolEntry; score: number; rankScore: number; abs: string; exactBonus: number }[] = [];
   const runCodeSearch = task === "behavior" || task === "maintenance" || qTokens.size >= 2;
   const verifiedCatalog = getVerifiedCodeFiles(preparedCatalog);
   const resolvedFiles = runCodeSearch ? verifiedCatalog.files : [];
@@ -674,6 +694,7 @@ export async function buildProjectContext(
 
   if (runCodeSearch) {
     const queryWords = new Set(query.toLowerCase().match(/[a-z0-9_]+/g) ?? []);
+    const queryRawWords = new Set(query.match(/[a-zA-Z0-9_]+/g) ?? []);
     const qTokArr = [...qTokens];
     const queryCallSet = new Set([...query.matchAll(/\b([a-zA-Z_][a-zA-Z0-9_]*)\s*\(/g)].map(m => m[1].toLowerCase()));
     const { candidates, skipped: runtimeSkipped } = await queryCandidateFiles(realRoot, resolvedFiles, qTokens, query);
@@ -691,12 +712,17 @@ export async function buildProjectContext(
         const symLower = sym.symbol.toLowerCase();
         const allowExact = sym.symbol.length >= 3 || (sym.symbol.length === 2 && !SHORT_STOPWORDS.has(symLower));
         let exactMatch = false;
+        let exactCase = false;
         if (allowExact) {
           if (queryWords.has(symLower)) {
             exactMatch = true;
+            exactCase = queryRawWords.has(sym.symbol);
           } else if (symLower.includes(".")) {
             const escaped = sym.symbol.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
             exactMatch = new RegExp(`(?<![a-zA-Z0-9_])${escaped}(?![a-zA-Z0-9_])`, "i").test(query);
+            if (exactMatch) {
+              exactCase = new RegExp(`(?<![a-zA-Z0-9_])${escaped}(?![a-zA-Z0-9_])`).test(query);
+            }
           }
         }
         const symTokenList = sym.tokens ?? tokenizeText(sym.symbol);
@@ -738,12 +764,13 @@ export async function buildProjectContext(
           (sym.symbol.length >= 5 && !COMMON_PROSE_SYMBOLS.has(symLower));
         const exactBonus = exactMatch ? (isSpecificIdent ? 12 : bodyMatched + pathMatched > 0 ? 4 : 1.5) : 0;
         const score = exactBonus + symScore + pathScore + bodyScore;
+        const rankScore = score + (exactMatch && exactCase ? (isSpecificIdent ? 8 : 1) : 0);
         if ((exactMatch && exactBonus >= 10) || matchedConcepts >= 2 || (qTokArr.length <= 1 && matchedConcepts >= 1 && score >= 1)) {
-          symbolCandidates.push({ file: rel, entry: sym, score, abs, exactBonus });
+          symbolCandidates.push({ file: rel, entry: sym, score, rankScore, abs, exactBonus });
         }
       }
     }
-    symbolCandidates.sort((a, b) => b.score - a.score || a.file.localeCompare(b.file) || a.entry.start - b.entry.start);
+    symbolCandidates.sort((a, b) => b.rankScore - a.rankScore || b.score - a.score || a.file.localeCompare(b.file) || a.entry.start - b.entry.start);
   }
 
   // 3. Package bounded records + complete code bodies + outlines for oversized symbols
@@ -794,15 +821,31 @@ export async function buildProjectContext(
     : [];
 
   const chosenCands = new Set<string>();
+  const isEnclosedByAddedBlock = (file: string, start: number, end: number) =>
+    codeBlocks.some(b => b.path === file && b.start <= start && end <= b.end);
+
+  const distinctExactCands: typeof filteredCandidates = [];
+  const seenExactLower = new Set<string>();
+  for (const cand of filteredCandidates) {
+    if (cand.exactBonus < 10) continue;
+    const symLower = cand.entry.symbol.toLowerCase();
+    if (seenExactLower.has(symLower)) continue;
+    seenExactLower.add(symLower);
+    distinctExactCands.push(cand);
+  }
+  const distinctExactSet = new Set(distinctExactCands);
+  const orderedPrimary = [...distinctExactCands, ...filteredCandidates.filter(c => !distinctExactSet.has(c))];
   const primaryCap =
     filteredCandidates.length > 0 && (filteredCandidates[0].entry.calls.length > 0 || filteredCandidates[1]?.entry.calls.length > 0)
-      ? Math.min(3, maxSymbols)
+      ? Math.max(Math.min(3, maxSymbols), Math.min(maxSymbols, distinctExactCands.length))
       : maxSymbols;
 
   const appendPrimaryCand = async (cand: (typeof filteredCandidates)[number]) => {
     const candKey = `${cand.file}#${cand.entry.symbol}:${cand.entry.start}`;
     if (chosenCands.has(candKey)) return;
     chosenCands.add(candKey);
+    if (isEnclosedByAddedBlock(cand.file, cand.entry.start, cand.entry.end)) return;
+    if (codeBlocks.length >= maxSymbols && outlines.length >= maxOutlines) return;
     let lines: string[];
     try {
       lines = readFileSync(cand.abs, "utf8").split(/\r?\n/);
@@ -811,7 +854,7 @@ export async function buildProjectContext(
     }
     const slice = lines.slice(cand.entry.start - 1, cand.entry.end).join("\n");
     const count = cand.entry.end - cand.entry.start + 1;
-    if (usedLines + count > maxTotalLines || usedChars + slice.length > maxTotalChars) {
+    if (codeBlocks.length >= maxSymbols || usedLines + count > maxTotalLines || usedChars + slice.length > maxTotalChars) {
       omitted.push(`${cand.file}#${cand.entry.symbol}:complete_body_exceeds_budget`);
       if (outlines.length < maxOutlines && usedOutlineChars < maxOutlineChars) {
         let ast;
@@ -861,7 +904,8 @@ export async function buildProjectContext(
     });
   };
 
-  for (const cand of filteredCandidates.slice(0, primaryCap)) {
+  for (const cand of orderedPrimary.slice(0, primaryCap)) {
+    if (codeBlocks.length >= maxSymbols) break;
     await appendPrimaryCand(cand);
   }
 
@@ -895,7 +939,7 @@ export async function buildProjectContext(
       let ast;
       let lines: string[];
       try {
-        abs = safeLocalFile(realRoot, rel);
+        abs = safeLocalCodeFile(realRoot, rel);
         ast = await getFileAst(abs, rel);
         lines = readFileSync(abs, "utf8").split(/\r?\n/);
       } catch {
@@ -921,6 +965,10 @@ export async function buildProjectContext(
     for (const opt of calleeOptions) {
       if (codeBlocks.length >= maxSymbols || neededCallees.size === 0) break;
       if (!neededCallees.has(opt.sym.symbol)) continue;
+      if (isEnclosedByAddedBlock(opt.rel, opt.sym.start, opt.sym.end)) {
+        neededCallees.delete(opt.sym.symbol);
+        continue;
+      }
       const slice = opt.lines.slice(opt.sym.start - 1, opt.sym.end).join("\n");
       const count = opt.sym.end - opt.sym.start + 1;
       if (usedLines + count > maxTotalLines || usedChars + slice.length > maxTotalChars) {
@@ -947,11 +995,9 @@ export async function buildProjectContext(
     }
   }
 
-  for (const cand of filteredCandidates.slice(primaryCap, maxSymbols)) {
+  for (const cand of orderedPrimary.slice(primaryCap)) {
     if (codeBlocks.length >= maxSymbols) break;
-    if (chosenSet.has(cand.entry.symbol)) continue;
     await appendPrimaryCand(cand);
-    chosenSet.add(cand.entry.symbol);
   }
 
   const evidenceAlerts: { id: string; path: string; status: "stale" | "failed" }[] = [];

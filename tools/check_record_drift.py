@@ -18,6 +18,12 @@ from pathlib import Path
 
 
 MAX_FILE_BYTES = 256 * 1024
+MAX_CODE_FILE_BYTES = 1024 * 1024
+MAX_CODE_LINE_BYTES = 16 * 1024
+CODE_EXTENSIONS = {
+    ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs",
+    ".py", ".go", ".rs", ".java", ".c", ".h", ".cpp", ".sh", ".bash",
+}
 HEX_HASH_RE = re.compile(r"^[0-9a-fA-F]{8,}$")
 CODE_REFS_KEY_RE = re.compile(r'^(?:code_refs|"code_refs"|\'code_refs\')\s*:')
 TOP_KEY_RE = re.compile(r'^(?:[A-Za-z0-9_.-]+|"[A-Za-z0-9_.-]+"|\'[A-Za-z0-9_.-]+\')\s*:(.*)$')
@@ -30,7 +36,7 @@ def sha256_prefix(path: Path, length: int = 12) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()[:length]
 
 
-def safe_local_file(root: Path, rel_path: str) -> Path:
+def _resolve_verified_local_path(root: Path, rel_path: str) -> Path:
     real_root = root.resolve()
     if (
         not rel_path
@@ -54,8 +60,31 @@ def safe_local_file(root: Path, rel_path: str) -> Path:
             raise ValueError(f"Symlink not supported: {rel_path}")
     if not candidate.is_file():
         raise FileNotFoundError(f"Not a file: {rel_path}")
+    return candidate
+
+
+def safe_local_file(root: Path, rel_path: str) -> Path:
+    candidate = _resolve_verified_local_path(root, rel_path)
     if candidate.stat().st_size > MAX_FILE_BYTES:
         raise ValueError(f"File exceeds 256 KiB limit: {rel_path}")
+    return candidate
+
+
+def safe_local_code_file(root: Path, rel_path: str) -> Path:
+    candidate = _resolve_verified_local_path(root, rel_path)
+    if candidate.suffix.lower() not in CODE_EXTENSIONS:
+        if candidate.stat().st_size > MAX_FILE_BYTES:
+            raise ValueError(f"File exceeds 256 KiB limit: {rel_path}")
+        return candidate
+    if candidate.stat().st_size > MAX_CODE_FILE_BYTES:
+        raise ValueError(f"File exceeds 1 MiB limit: {rel_path}")
+    raw = candidate.read_bytes()
+    if b"\x00" in raw:
+        raise ValueError(f"Binary file not supported: {rel_path}")
+    if len(raw) > MAX_CODE_LINE_BYTES:
+        for line in raw.splitlines():
+            if len(line) > MAX_CODE_LINE_BYTES:
+                raise ValueError(f"Line exceeds 16 KiB limit: {rel_path}")
     return candidate
 
 
@@ -272,7 +301,7 @@ def refresh_file(root: Path, rel_md: str) -> dict:
     for item in refs:
         if not isinstance(item, dict) or not isinstance(item.get("path"), str) or not item["path"].strip():
             raise ValueError(f"Invalid code_ref entry in {rel_md}; refusing without modification")
-        target = safe_local_file(root, item["path"])
+        target = safe_local_code_file(root, item["path"])
         updated.append({"path": item["path"], "verified_hash": sha256_prefix(target)})
 
     status, bom, prefix, fm_lines, suffix = _extract_frontmatter_lines(norm)
@@ -336,7 +365,7 @@ def check_drift(root: Path) -> dict:
             rel_code = item["path"]
             expected = item.get("verified_hash")
             try:
-                code_path = safe_local_file(root, rel_code)
+                code_path = safe_local_code_file(root, rel_code)
             except FileNotFoundError:
                 missing.append({"record": rel_md, "path": rel_code})
                 continue
