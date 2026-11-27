@@ -1,7 +1,16 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, posix, resolve, sep } from "node:path";
-import { getFileAst, lookupExactSymbolFiles, queryCandidateFiles, sha256, tokenizeText, type SymbolEntry } from "./ast.js";
+import {
+  getFileAst,
+  getIndexedFileCount,
+  getTokenFileFreq,
+  lookupExactSymbolFiles,
+  queryCandidateFiles,
+  sha256,
+  tokenizeText,
+  type SymbolEntry,
+} from "./ast.js";
 
 export interface RecordDoc {
   path: string;
@@ -21,7 +30,7 @@ export interface CodeBlock {
   end: number;
   text: string;
   completeSymbol: true;
-  directCalls: string[];
+  directCalls?: string[];
 }
 
 export interface OutlinePreview {
@@ -96,6 +105,13 @@ function tokenize(text: string): Set<string> {
 }
 
 const SHORT_STOPWORDS = new Set(["or", "in", "on", "to", "is", "at", "as", "by", "of", "an", "if", "do", "go", "it", "be", "we", "no"]);
+
+const COMMON_PROSE_SYMBOLS = new Set([
+  "get", "set", "has", "add", "put", "run", "skip", "scan", "stop", "start",
+  "init", "open", "close", "read", "write", "send", "next", "done", "find",
+  "check", "make", "keep", "work", "used", "load", "save", "emit", "call",
+  "list", "show", "test", "fail", "pass", "copy", "move", "sort", "trim",
+]);
 
 function unquoteScalar(raw: string): string {
   const t = raw.trim();
@@ -639,13 +655,18 @@ export async function buildProjectContext(
   const selectedDocs: RecordDoc[] = [];
   const entryDoc = docs.find(d => d.path === "PROJECT.md");
   if (entryDoc) selectedDocs.push(entryDoc);
+  const topDocScore = rankedDocs[0]?.score ?? 0;
   for (const item of rankedDocs.slice(0, 3)) {
-    if (item.score > 0 || task === "facts" || task === "maintenance") selectedDocs.push(item.doc);
+    if (topDocScore >= 4) {
+      if (item.doc.stale || item.score >= Math.max(2, topDocScore * 0.4)) selectedDocs.push(item.doc);
+    } else if (item.doc.stale || item.score > 0 || task === "facts" || task === "maintenance") {
+      selectedDocs.push(item.doc);
+    }
   }
 
   // 2. O(k) Inverted-index symbol lookup across ALL cataloged files (no 64-file cap!)
   const codeFiles = catalog.codeFiles ?? [];
-  const symbolCandidates: { file: string; entry: SymbolEntry; score: number; abs: string }[] = [];
+  const symbolCandidates: { file: string; entry: SymbolEntry; score: number; abs: string; exactBonus: number }[] = [];
   const runCodeSearch = task === "behavior" || task === "maintenance" || qTokens.size >= 2;
   const verifiedCatalog = getVerifiedCodeFiles(preparedCatalog);
   const resolvedFiles = runCodeSearch ? verifiedCatalog.files : [];
@@ -654,8 +675,16 @@ export async function buildProjectContext(
   if (runCodeSearch) {
     const queryWords = new Set(query.toLowerCase().match(/[a-z0-9_]+/g) ?? []);
     const qTokArr = [...qTokens];
+    const queryCallSet = new Set([...query.matchAll(/\b([a-zA-Z_][a-zA-Z0-9_]*)\s*\(/g)].map(m => m[1].toLowerCase()));
     const { candidates, skipped: runtimeSkipped } = await queryCandidateFiles(realRoot, resolvedFiles, qTokens, query);
     for (const s of runtimeSkipped) skippedByPath.set(s.path, s.reason);
+    const indexedCount = Math.max(1, getIndexedFileCount(realRoot));
+    const tokenIdf = new Map<string, number>();
+    for (const t of qTokArr) {
+      const df = getTokenFileFreq(realRoot, t);
+      tokenIdf.set(t, df > 0 ? Math.log(1 + indexedCount / (1 + df)) : 0);
+    }
+
     for (const { rel, abs, ast } of candidates) {
       const pathTokenSet = ast.pathTokenSet;
       for (const sym of ast.symbols) {
@@ -670,15 +699,47 @@ export async function buildProjectContext(
             exactMatch = new RegExp(`(?<![a-zA-Z0-9_])${escaped}(?![a-zA-Z0-9_])`, "i").test(query);
           }
         }
-        if (sym.parent && !exactMatch) continue; // Nested methods surface unless explicitly queried
         const symTokenList = sym.tokens ?? tokenizeText(sym.symbol);
-        let overlap = 0;
+        const symTokenSet = new Set(symTokenList);
+        const bodyTokenSet = new Set(sym.bodyTokens ?? []);
+        let symMatched = 0;
+        let pathMatched = 0;
+        let bodyMatched = 0;
+        let symScore = 0;
+        let pathScore = 0;
+        let bodyScore = 0;
+        let matchedConcepts = 0;
+
         for (const t of qTokArr) {
-          if (pathTokenSet.has(t) || symTokenList.includes(t)) overlap++;
+          const idf = tokenIdf.get(t) ?? 0;
+          const inSym = symTokenSet.has(t);
+          const inPath = pathTokenSet.has(t);
+          const inBody = bodyTokenSet.has(t);
+          if (inSym) {
+            symMatched++;
+            symScore += 3 * idf;
+          }
+          if (inPath) {
+            pathMatched++;
+            pathScore += 2 * idf;
+          }
+          if (inBody) {
+            bodyMatched++;
+            bodyScore += 1.4 * idf;
+          }
+          if (inSym || inPath || inBody) matchedConcepts++;
         }
-        const score = (exactMatch ? 10 : 0) + overlap;
-        if (score >= 2 || exactMatch) {
-          symbolCandidates.push({ file: rel, entry: sym, score, abs });
+
+        if (sym.parent && !exactMatch) continue; // Nested methods surface unless explicitly named
+        const isSpecificIdent =
+          /^[A-Z]/.test(sym.symbol) ||
+          /[_A-Z.]/.test(sym.symbol.slice(1)) ||
+          queryCallSet.has(symLower) ||
+          (sym.symbol.length >= 5 && !COMMON_PROSE_SYMBOLS.has(symLower));
+        const exactBonus = exactMatch ? (isSpecificIdent ? 12 : bodyMatched + pathMatched > 0 ? 4 : 1.5) : 0;
+        const score = exactBonus + symScore + pathScore + bodyScore;
+        if ((exactMatch && exactBonus >= 10) || matchedConcepts >= 2 || (qTokArr.length <= 1 && matchedConcepts >= 1 && score >= 1)) {
+          symbolCandidates.push({ file: rel, entry: sym, score, abs, exactBonus });
         }
       }
     }
@@ -724,12 +785,29 @@ export async function buildProjectContext(
   const maxOutlines = 2;
   const maxOutlineChars = 3500;
 
-  for (const cand of symbolCandidates.slice(0, maxSymbols)) {
+  const topCand = symbolCandidates[0];
+  const filteredCandidates = topCand
+    ? symbolCandidates.filter(c =>
+        c.exactBonus >= 10 ||
+        c.score >= topCand.score * (topCand.exactBonus >= 10 ? 0.55 : 0.5),
+      )
+    : [];
+
+  const chosenCands = new Set<string>();
+  const primaryCap =
+    filteredCandidates.length > 0 && (filteredCandidates[0].entry.calls.length > 0 || filteredCandidates[1]?.entry.calls.length > 0)
+      ? Math.min(3, maxSymbols)
+      : maxSymbols;
+
+  const appendPrimaryCand = async (cand: (typeof filteredCandidates)[number]) => {
+    const candKey = `${cand.file}#${cand.entry.symbol}:${cand.entry.start}`;
+    if (chosenCands.has(candKey)) return;
+    chosenCands.add(candKey);
     let lines: string[];
     try {
       lines = readFileSync(cand.abs, "utf8").split(/\r?\n/);
     } catch {
-      continue;
+      return;
     }
     const slice = lines.slice(cand.entry.start - 1, cand.entry.end).join("\n");
     const count = cand.entry.end - cand.entry.start + 1;
@@ -740,7 +818,7 @@ export async function buildProjectContext(
         try {
           ast = await getFileAst(cand.abs, cand.file);
         } catch {
-          continue;
+          return;
         }
         const inner = ast.symbols
           .filter(s => s.parent === cand.entry.symbol)
@@ -766,7 +844,7 @@ export async function buildProjectContext(
           usedOutlineChars += estChars;
         }
       }
-      continue;
+      return;
     }
     usedLines += count;
     usedChars += slice.length;
@@ -779,22 +857,40 @@ export async function buildProjectContext(
       end: cand.entry.end,
       text: slice,
       completeSymbol: true,
-      directCalls: cand.entry.calls,
+      ...(cand.entry.calls.length ? { directCalls: cand.entry.calls } : {}),
     });
+  };
+
+  for (const cand of filteredCandidates.slice(0, primaryCap)) {
+    await appendPrimaryCand(cand);
   }
 
-  // 4. Cross-file callee resolution (bounded)
+  // 4. Cross-file / same-file callee resolution (prioritizing query-relevant & same-file callees)
+  const GENERIC_CALLEES = new Set([
+    "get", "set", "has", "add", "delete", "clear", "skip", "run", "log",
+    "start", "stop", "init", "open", "close", "read", "write", "send", "next",
+  ]);
   const chosenSet = new Set(codeBlocks.map(b => b.symbol));
+  const callerPaths = new Set(codeBlocks.map(b => b.path));
+  const callerDirs = new Set(codeBlocks.map(b => posix.dirname(b.path)));
   const neededCallees = new Set<string>();
   for (const b of codeBlocks) {
-    for (const callee of b.directCalls) {
-      if (!chosenSet.has(callee)) neededCallees.add(callee);
+    for (const callee of b.directCalls ?? []) {
+      if (chosenSet.has(callee) || callee.length <= 2) continue;
+      if (GENERIC_CALLEES.has(callee.toLowerCase())) continue;
+      neededCallees.add(callee);
     }
   }
   if (neededCallees.size > 0 && codeBlocks.length < maxSymbols) {
     const calleeFiles = lookupExactSymbolFiles(realRoot, neededCallees);
+    const calleeOptions: {
+      rel: string;
+      sym: SymbolEntry;
+      lines: string[];
+      relevance: number;
+    }[] = [];
+
     for (const rel of calleeFiles) {
-      if (codeBlocks.length >= maxSymbols || neededCallees.size === 0) break;
       let abs: string;
       let ast;
       let lines: string[];
@@ -805,33 +901,57 @@ export async function buildProjectContext(
       } catch {
         continue;
       }
+      const sameFile = callerPaths.has(rel);
+      const sameDir = callerDirs.has(posix.dirname(rel));
       for (const sym of ast.symbols) {
         if (sym.parent || !neededCallees.has(sym.symbol)) continue;
-        const slice = lines.slice(sym.start - 1, sym.end).join("\n");
-        const count = sym.end - sym.start + 1;
-        if (usedLines + count > maxTotalLines || usedChars + slice.length > maxTotalChars) {
-          omitted.push(`${rel}#${sym.symbol}:complete_body_exceeds_budget`);
-          neededCallees.delete(sym.symbol);
-          continue;
+        const bodySet = new Set([...(sym.tokens ?? []), ...(sym.bodyTokens ?? [])]);
+        let qHits = 0;
+        for (const t of qTokens) {
+          if (bodySet.has(t)) qHits++;
         }
-        usedLines += count;
-        usedChars += slice.length;
-        codeBlocks.push({
-          ref: `C${codeBlocks.length + 1}`,
-          path: rel,
-          symbol: sym.symbol,
-          kind: sym.kind,
-          start: sym.start,
-          end: sym.end,
-          text: slice,
-          completeSymbol: true,
-          directCalls: sym.calls,
-        });
-        chosenSet.add(sym.symbol);
-        neededCallees.delete(sym.symbol);
-        if (codeBlocks.length >= maxSymbols || neededCallees.size === 0) break;
+        const span = Math.min(20, sym.end - sym.start + 1);
+        const relevance = (sameFile ? 10 : sameDir ? 4 : 0) + qHits * 3 + span * 0.1;
+        calleeOptions.push({ rel, sym, lines, relevance });
       }
     }
+
+    calleeOptions.sort((a, b) => b.relevance - a.relevance || a.rel.localeCompare(b.rel) || a.sym.start - b.sym.start);
+
+    for (const opt of calleeOptions) {
+      if (codeBlocks.length >= maxSymbols || neededCallees.size === 0) break;
+      if (!neededCallees.has(opt.sym.symbol)) continue;
+      const slice = opt.lines.slice(opt.sym.start - 1, opt.sym.end).join("\n");
+      const count = opt.sym.end - opt.sym.start + 1;
+      if (usedLines + count > maxTotalLines || usedChars + slice.length > maxTotalChars) {
+        omitted.push(`${opt.rel}#${opt.sym.symbol}:complete_body_exceeds_budget`);
+        neededCallees.delete(opt.sym.symbol);
+        continue;
+      }
+      usedLines += count;
+      usedChars += slice.length;
+      codeBlocks.push({
+        ref: `C${codeBlocks.length + 1}`,
+        path: opt.rel,
+        symbol: opt.sym.symbol,
+        kind: opt.sym.kind,
+        start: opt.sym.start,
+        end: opt.sym.end,
+        text: slice,
+        completeSymbol: true,
+        ...(opt.sym.calls.length ? { directCalls: opt.sym.calls } : {}),
+      });
+      chosenSet.add(opt.sym.symbol);
+      chosenCands.add(`${opt.rel}#${opt.sym.symbol}:${opt.sym.start}`);
+      neededCallees.delete(opt.sym.symbol);
+    }
+  }
+
+  for (const cand of filteredCandidates.slice(primaryCap, maxSymbols)) {
+    if (codeBlocks.length >= maxSymbols) break;
+    if (chosenSet.has(cand.entry.symbol)) continue;
+    await appendPrimaryCand(cand);
+    chosenSet.add(cand.entry.symbol);
   }
 
   const evidenceAlerts: { id: string; path: string; status: "stale" | "failed" }[] = [];
@@ -909,13 +1029,12 @@ export async function buildProjectContext(
     ...(outlines.length ? { outlines } : {}),
     ...(evidenceAlerts.length ? { evidenceAlerts } : {}),
     ...(allSkipped.length ? { skippedFilesCount: allSkipped.length } : {}),
-    omitted,
   };
 
   let skippedFiles: SkippedCatalogFile[] = [];
   if (allSkipped.length > 0) {
     const reserveOmitted = allSkipped.length > MAX_SKIPPED_FILES ? 48 : 0;
-    const baseChars = JSON.stringify(basePayload, null, 2).length + reserveOmitted;
+    const baseChars = JSON.stringify({ ...basePayload, ...(omitted.length ? { omitted } : {}) }).length + reserveOmitted;
     const remainingBudgetChars = Math.max(0, maxTotalBudgetChars - baseChars);
     const charCap = Math.min(MAX_SKIPPED_CHARS, remainingBudgetChars);
 
@@ -932,6 +1051,6 @@ export async function buildProjectContext(
   return {
     ...basePayload,
     ...(allSkipped.length ? { skippedFiles } : {}),
-    omitted,
+    ...(omitted.length ? { omitted } : {}),
   };
 }

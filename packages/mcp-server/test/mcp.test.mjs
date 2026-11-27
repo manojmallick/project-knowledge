@@ -672,3 +672,127 @@ test("Before Part B #2b: code & catalog cache invalidates when a catalogued file
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("Item 1a: initialize sends server instructions, tools carry readOnlyHint annotations, and MCP JSON is compact", async () => {
+  const responses = await runMcpSession(QUICKSTART_DIR, [
+    { name: "get_project_context", arguments: { query: "Where is calculateBudget?" } },
+    { name: "get_file_outline", arguments: { path: "src/calc.py" } },
+    { name: "read_code_range", arguments: { path: "src/service.ts", start: 1, end: 10 } },
+  ]);
+
+  const initRes = responses[0].result;
+  assert.ok(typeof initRes.instructions === "string" && initRes.instructions.length > 20, "Server must emit initialize instructions");
+  assert.match(initRes.instructions, /get_project_context/);
+  assert.match(initRes.instructions, /get_file_outline/);
+
+  const tools = responses[1].result.tools;
+  for (const t of tools) {
+    assert.equal(t.annotations?.readOnlyHint, true, `${t.name} must advertise readOnlyHint: true`);
+    assert.equal(t.annotations?.openWorldHint, false, `${t.name} must advertise openWorldHint: false`);
+  }
+  const totalSchemaChars = JSON.stringify(tools).length + initRes.instructions.length;
+  assert.ok(totalSchemaChars <= 1450, `Expected compact schema + instructions <= 1450 chars, got ${totalSchemaChars}`);
+
+  for (const idx of [2, 3, 4]) {
+    const raw = responses[idx].result.content[0].text;
+    assert.ok(!raw.includes("\n  \""), `MCP response ${idx} must use compact JSON without pretty indentation`);
+  }
+  const ctx = JSON.parse(responses[2].result.content[0].text);
+  assert.equal(ctx.omitted, undefined, "Empty omitted array should be omitted from compact response");
+});
+
+test("Item 1b: body/JSDoc indexing, stemming, and IDF weighting find exact target without noisy verb/property ties", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mcp-item1-search-"));
+  try {
+    mkdirSync(join(dir, "src/security"), { recursive: true });
+    mkdirSync(join(dir, "src/cache"), { recursive: true });
+    mkdirSync(join(dir, "src/other"), { recursive: true });
+    writeFileSync(join(dir, "PROJECT.md"), "---\nschema: \"project-records/v1\"\nkind: \"project\"\nid: \"item1-search\"\n---\n# Item1 Search\n");
+
+    writeFileSync(join(dir, "src/security/scanner.js"), [
+      "/**",
+      " * Scan signatures for secrets.",
+      " */",
+      "export function scan(sigs, filePath) {",
+      "  for (const p of PATTERNS) {",
+      "    if (p.textOnly) continue;",
+      "    return `[REDACTED - ${p.name}]`;",
+      "  }",
+      "  return { safe: sigs };",
+      "}",
+    ].join("\n") + "\n");
+
+    writeFileSync(join(dir, "src/cache/sig-cache.js"), [
+      "/**",
+      " * Discard the signature cache on version mismatch and prune missing files.",
+      " */",
+      "export function loadCache(cwd, ver, map) {",
+      "  if (ver !== '1') return new Map();",
+      "  return map.get('entries');",
+      "}",
+      "export function pruneMissing(cache) {",
+      "  for (const key of cache.keys()) cache.delete(key);",
+      "}",
+    ].join("\n") + "\n");
+
+    writeFileSync(join(dir, "src/core.ts"), [
+      "export class Ky { run() { return 1; } }",
+      "export function createClient() { return new Ky(); }",
+      "export function retry(fn) { return fn(); }",
+      "export function calculateRetryTimingDelay(n) { return n * 2; }",
+    ].join("\n") + "\n");
+
+    // Confounders matching common words ("scan", "skip", "get", "start", "stop")
+    writeFileSync(join(dir, "src/other/noise.js"), [
+      "export function scan(x) { return x; }",
+      "export function skip(x) { return x; }",
+      "export function get(url) { return url; }",
+      "export function start() { return 1; }",
+      "export function stop() { return 0; }",
+    ].join("\n") + "\n");
+
+    writeFileSync(join(dir, "knowledge-project.json"), JSON.stringify({
+      schema: "knowledge-project/v1",
+      projectId: "item1-search",
+      codeFiles: [
+        "src/security/scanner.js",
+        "src/cache/sig-cache.js",
+        "src/core.ts",
+        "src/other/noise.js",
+      ],
+    }));
+
+    const responses = await runMcpSession(dir, [
+      { name: "get_project_context", arguments: { query: "What placeholder does scan emit when it detects a secret, and why does it skip textOnly patterns?" } },
+      { name: "get_project_context", arguments: { query: "When is the signature cache discarded, and why does deleting missing entries remove stale keys?" } },
+      { name: "get_project_context", arguments: { query: "Where is Ky class or createClient and how does retry work?" } },
+    ]);
+
+    const t1 = JSON.parse(responses[2].result.content[0].text);
+    assert.ok(
+      t1.code.some(c => c.path === "src/security/scanner.js" && c.symbol === "scan"),
+      `Expected scanner.js#scan in T1, got ${JSON.stringify(t1.code.map(c => `${c.path}#${c.symbol}`))}`,
+    );
+    assert.ok(
+      !t1.code.some(c => c.path === "src/other/noise.js" && c.symbol === "skip"),
+      `Did not expect unrelated noise.js#skip in T1, got ${JSON.stringify(t1.code.map(c => `${c.path}#${c.symbol}`))}`,
+    );
+
+    const t5 = JSON.parse(responses[3].result.content[0].text);
+    assert.ok(
+      t5.code.some(c => c.path === "src/cache/sig-cache.js" && (c.symbol === "loadCache" || c.symbol === "pruneMissing")),
+      `Expected sig-cache.js functions in T5, got ${JSON.stringify(t5.code.map(c => `${c.path}#${c.symbol}`))}`,
+    );
+    assert.ok(
+      !t5.code.some(c => c.path === "src/other/noise.js" && c.symbol === "get"),
+      `Must not pull unrelated noise.js#get via map.get(), got ${JSON.stringify(t5.code.map(c => `${c.path}#${c.symbol}`))}`,
+    );
+
+    const shortSym = JSON.parse(responses[4].result.content[0].text);
+    const shortSyms = shortSym.code.map(c => c.symbol);
+    assert.ok(shortSyms.includes("Ky"), `Expected short PascalCase Ky class, got ${JSON.stringify(shortSyms)}`);
+    assert.ok(shortSyms.includes("retry"), `Expected explicit 5-char retry symbol, got ${JSON.stringify(shortSyms)}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

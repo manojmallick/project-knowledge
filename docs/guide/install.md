@@ -40,6 +40,8 @@ Add `.mcp.json` to your target repository (supported by MCP clients such as Clau
 
 If you install the package locally with `npm link` from `packages/mcp-server`, you can invoke `"command": "pk-mcp", "args": ["serve"]`.
 
+> **Claude Code deferred-tool note:** Newer Claude Code versions defer MCP tools behind `ToolSearch` by default. Keep `ToolSearch` allowed if you restrict `--tools`, or launch with `ENABLE_TOOL_SEARCH=false` when you want `get_project_context`, `get_file_outline`, and `read_code_range` exposed directly at startup.
+
 ---
 
 ## 3. Initialize Records & Code Catalog

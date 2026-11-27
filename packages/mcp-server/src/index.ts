@@ -16,12 +16,21 @@ function parseProjectArg(): string {
   return resolve(process.env.PROJECT_ROOT ?? process.cwd());
 }
 
+const READ_ONLY_ANNOTATIONS = {
+  readOnlyHint: true,
+  openWorldHint: false,
+};
+
 export async function startMcpServer(projectRoot: string): Promise<void> {
   const sessionSeen: SessionSeen = { docs: new Map(), code: new Map() };
 
   const server = new Server(
     { name: "project-knowledge-mcp", version: "0.1.1" },
-    { capabilities: { tools: {} } },
+    {
+      capabilities: { tools: {} },
+      instructions:
+        "Call get_project_context first in repos with PROJECT.md/docs/project/ for rules, drift alerts, and matched symbols (dedup=true on repeats). On large files, call get_file_outline before read_code_range.",
+    },
   );
 
 server.setRequestHandler(ListToolsRequestSchema, async () => ({
@@ -29,13 +38,14 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
     {
       name: "get_project_context",
       description:
-        "Fetch routed canonical project records (with stale/drift warnings), bounded complete AST code bodies, and outlines for oversized components across the entire catalog. Returns full content by default; pass dedup=true to omit unchanged records/symbols already sent earlier in this session.",
+        "Fetch PROJECT.md/docs records (with drift checks) and matched AST bodies/outlines.",
+      annotations: READ_ONLY_ANNOTATIONS,
       inputSchema: {
         type: "object",
         properties: {
-          query: { type: "string", description: "Question, symbol name, or task description." },
-          budget: { type: "number", description: "Optional estimated token budget (default 4000)." },
-          dedup: { type: "boolean", description: "Omit unchanged records/symbols already returned earlier in this session (default false)." },
+          query: { type: "string" },
+          budget: { type: "number", description: "Max tokens (4000)." },
+          dedup: { type: "boolean", description: "Omit repeats." },
         },
         required: ["query"],
       },
@@ -43,14 +53,15 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
     {
       name: "get_file_outline",
       description:
-        "Return a compact AST symbol skeleton (top-level + nested functions, handlers, methods, and JSX return blocks) with exact start-end line numbers for a file.",
+        "List AST symbols and 1-based line ranges for a catalogued file.",
+      annotations: READ_ONLY_ANNOTATIONS,
       inputSchema: {
         type: "object",
         properties: {
-          path: { type: "string", description: "Repository-relative path to the source file." },
-          limit: { type: "number", description: "Max symbols to return (default 150)." },
-          offset: { type: "number", description: "Symbol offset for pagination (default 0)." },
-          includeCalls: { type: "boolean", description: "Include extracted call names per symbol (default false)." },
+          path: { type: "string" },
+          limit: { type: "number", description: "Default 150." },
+          offset: { type: "number", description: "Default 0." },
+          includeCalls: { type: "boolean", description: "Include calls." },
         },
         required: ["path"],
       },
@@ -58,13 +69,14 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
     {
       name: "read_code_range",
       description:
-        "Read an exact bounded line range from a source file (e.g., from get_file_outline) without loading the entire file.",
+        "Read 1-based lines (max 250) from a catalogued file.",
+      annotations: READ_ONLY_ANNOTATIONS,
       inputSchema: {
         type: "object",
         properties: {
-          path: { type: "string", description: "Repository-relative path to the source file." },
-          start: { type: "number", description: "1-indexed start line (inclusive)." },
-          end: { type: "number", description: "1-indexed end line (inclusive)." },
+          path: { type: "string" },
+          start: { type: "number" },
+          end: { type: "number" },
         },
         required: ["path", "start", "end"],
       },
@@ -82,7 +94,7 @@ server.setRequestHandler(CallToolRequestSchema, async request => {
       const budget = typeof args.budget === "number" && Number.isFinite(args.budget) && args.budget > 0 ? args.budget : 4000;
       const dedup = args.dedup === true;
       const result = await buildProjectContext(projectRoot, query, budget, sessionSeen, dedup);
-      return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+      return { content: [{ type: "text", text: JSON.stringify(result) }] };
     }
 
     if (name === "get_file_outline") {
@@ -104,18 +116,14 @@ server.setRequestHandler(CallToolRequestSchema, async request => {
         content: [
           {
             type: "text",
-            text: JSON.stringify(
-              {
-                path: relPath,
-                totalLines: ast.totalLines,
-                sha256: ast.sha256,
-                totalSymbols: ast.symbols.length,
-                truncated: offset + sliced.length < ast.symbols.length,
-                symbols: sliced,
-              },
-              null,
-              2,
-            ),
+            text: JSON.stringify({
+              path: relPath,
+              totalLines: ast.totalLines,
+              sha256: ast.sha256,
+              totalSymbols: ast.symbols.length,
+              truncated: offset + sliced.length < ast.symbols.length,
+              symbols: sliced,
+            }),
           },
         ],
       };
@@ -144,18 +152,14 @@ server.setRequestHandler(CallToolRequestSchema, async request => {
         content: [
           {
             type: "text",
-            text: JSON.stringify(
-              {
-                path: relPath,
-                start,
-                end,
-                totalLines: lines.length,
-                sha256: sha256(text),
-                text: lines.slice(start - 1, end).join("\n"),
-              },
-              null,
-              2,
-            ),
+            text: JSON.stringify({
+              path: relPath,
+              start,
+              end,
+              totalLines: lines.length,
+              sha256: sha256(text),
+              text: lines.slice(start - 1, end).join("\n"),
+            }),
           },
         ],
       };
