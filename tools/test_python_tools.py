@@ -251,5 +251,162 @@ class TestPythonToolsStage2(unittest.TestCase):
             self.assertTrue(any(p["record"].endswith("D-oversized.md") for p in report_big_md["invalidPaths"]))
 
 
+def _materialise_conformance_case(doc, case, root):
+    """Write one tools/drift-conformance.json case into an empty directory."""
+    import base64
+
+    files = {
+        doc["codeFile"]["path"]: doc["codeFile"]["content"].encode("utf-8"),
+        "PROJECT.md": doc["defaultProject"].encode("utf-8"),
+        "knowledge-project.json": json.dumps(case.get("catalog", doc["defaultCatalog"])).encode("utf-8"),
+    }
+    for rel, content in case.get("files", {}).items():
+        files[rel] = content.encode("utf-8")
+    for rel, content in case.get("filesBase64", {}).items():
+        files[rel] = base64.b64decode(content)
+    for rel, raw in files.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(raw)
+
+
+class TestHardening(unittest.TestCase):
+    """Regression tests for the independent review of 50bea9e (fail-open drift, sync wipes, verdict misread)."""
+
+    def test_drift_conformance_fixtures_python(self):
+        doc = json.loads((ROOT / "tools/drift-conformance.json").read_text(encoding="utf-8"))
+        self.assertGreaterEqual(len(doc["cases"]), 70)
+        for case in doc["cases"]:
+            with self.subTest(case=case["name"]), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                _materialise_conformance_case(doc, case, root)
+                self.assertEqual(check_drift(root)["valid"], case["expectValid"], case["name"])
+
+    def test_drift_missing_root_is_an_error_not_a_clean_project(self):
+        script = str(ROOT / "tools/check_record_drift.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            res = subprocess.run([sys.executable, script, "--root", str(Path(tmp) / "nope"), "--strict"], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 2)
+            self.assertIn('"valid": false', res.stderr)
+            # even without --strict a wrong root must not exit 0
+            res = subprocess.run([sys.executable, script, "--root", str(Path(tmp) / "nope")], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 2)
+
+    def test_refresh_keeps_extra_fields_and_crlf_and_is_idempotent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "src").mkdir()
+            (root / "docs").mkdir()
+            (root / "src/a.py").write_text("print(1)\n", encoding="utf-8")
+            rec = root / "docs/R.md"
+            rec.write_bytes(
+                b'---\r\ntitle: "x"\r\ncode_refs:\r\n  - path: src/a.py\r\n    verified_hash: deadbeef0000\r\n'
+                b'    symbol: main\r\n    note: "keep me"\r\nstatus: "proposed"\r\n---\r\n# D\r\nbody\r\n'
+            )
+            res = refresh_file(root, "docs/R.md")
+            self.assertTrue(res["refreshed"])
+            raw = rec.read_bytes()
+            self.assertNotIn(b"\n", raw.replace(b"\r\n", b""), "CRLF record must stay CRLF throughout")
+            self.assertIn(b'"symbol": "main"', raw)
+            self.assertIn(b'"note": "keep me"', raw)
+            self.assertIn(b'status: "proposed"', raw)
+            before = rec.read_bytes()
+            again = refresh_file(root, "docs/R.md")
+            self.assertFalse(again["refreshed"])
+            self.assertEqual(rec.read_bytes(), before)
+            self.assertFalse((root / "docs/R.md.refresh-tmp").exists())
+
+    def test_sync_catalog_never_empties_or_writes_on_bad_config(self):
+        from sync_catalog import CatalogError
+
+        def make(catalog):
+            tmp = tempfile.TemporaryDirectory()
+            root = Path(tmp.name)
+            (root / "src/.hidden").mkdir(parents=True)
+            (root / "src/main.py").write_text("x = 1\n", encoding="utf-8")
+            (root / "src/.hidden/h.py").write_text("x = 1\n", encoding="utf-8")
+            (root / "knowledge-project.json").write_text(json.dumps(catalog), encoding="utf-8")
+            return tmp, root
+
+        bad_configs = [
+            {"sourceRoots": ["scr"], "codeFiles": ["src/main.py"]},        # misspelled root
+            {"codeFiles": ["src/main.py"]},                                # no sourceRoots
+            {"sourceRoots": "src", "codeFiles": ["src/main.py"]},          # string, not list
+            {"sourceRoots": [], "codeFiles": ["src/main.py"]},             # empty list
+            {"sourceRoots": ["src/.hidden"], "codeFiles": ["src/main.py"]},  # hidden root
+            {"sourceRoots": ["../"], "codeFiles": ["src/main.py"]},        # escapes the project
+            {"sourceRoots": ["/etc"], "codeFiles": ["src/main.py"]},       # absolute
+            {"sourceRoots": ["src"], "codeFiles": None},                   # wrong type
+        ]
+        for catalog in bad_configs:
+            with self.subTest(catalog=catalog):
+                tmp, root = make(catalog)
+                with tmp:
+                    before = (root / "knowledge-project.json").read_bytes()
+                    with self.assertRaises(CatalogError), redirect_stdout(io.StringIO()):
+                        sync_catalog(root)
+                    self.assertEqual((root / "knowledge-project.json").read_bytes(), before)
+
+        # a list is never emptied silently, and --max-files below 1 is rejected
+        tmp, root = make({"sourceRoots": ["src"], "codeFiles": ["src/main.py"]})
+        with tmp:
+            (root / "src/main.py").unlink()
+            before = (root / "knowledge-project.json").read_bytes()
+            with self.assertRaises(CatalogError), redirect_stdout(io.StringIO()):
+                sync_catalog(root)
+            self.assertEqual((root / "knowledge-project.json").read_bytes(), before)
+            for bad_max in (0, -1):
+                with self.assertRaises(CatalogError):
+                    sync_catalog(root, max_files=bad_max)
+            with redirect_stdout(io.StringIO()):
+                sync_catalog(root, allow_empty=True)
+            self.assertEqual(json.loads((root / "knowledge-project.json").read_text())["codeFiles"], [])
+
+    def test_sync_catalog_check_mode_and_cwd_default(self):
+        script = str(ROOT / "tools/sync_catalog.py")
+        repo_catalog = ROOT / "knowledge-project.json"
+        repo_before = repo_catalog.read_bytes()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "src").mkdir()
+            (root / "src/main.py").write_text("x = 1\n", encoding="utf-8")
+            cat = root / "knowledge-project.json"
+            cat.write_text(json.dumps({"sourceRoots": ["src"], "codeFiles": []}), encoding="utf-8")
+            before = cat.read_bytes()
+            res = subprocess.run([sys.executable, script, "--check"], cwd=tmp, capture_output=True, text=True)
+            self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+            self.assertEqual(cat.read_bytes(), before, "--check must not write")
+            # no --root: the current directory is synced, never the repository the script lives in
+            res = subprocess.run([sys.executable, script], cwd=tmp, capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(json.loads(cat.read_text())["codeFiles"], ["src/main.py"])
+            res = subprocess.run([sys.executable, script, "--check"], cwd=tmp, capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0)
+            self.assertFalse((root / "knowledge-project.json.sync-tmp").exists())
+        self.assertEqual(repo_catalog.read_bytes(), repo_before)
+        res = subprocess.run([sys.executable, script, "--root", str(ROOT), "--check"], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, "the repository's own catalog must be in sync:\n" + res.stdout)
+
+    def test_extract_verdict_ignores_quotes_and_earlier_rounds(self):
+        head = "## Goldfish Audit Findings\n"
+        self.assertEqual(extract_verdict(head + "- **Verdict:** REJECTED\n"), "REJECTED")
+        self.assertEqual(extract_verdict("**Verdict:** approved\n"), "APPROVED")
+        # a reviewer echoes the packet (earlier round = APPROVED) and then answers REJECTED
+        echoed = (
+            "=== DRAFT PROPOSAL ===\n## EGM Audit Resolution (Round 1)\n- **Verdict:** APPROVED\n\n"
+            "### Summary of Audit\n" + head + "- **Verdict:** APPROVED\n\n"
+            "=== REQUIRED OUTPUT FORMAT ===\n" + head + "- **Verdict:** [APPROVED | REVISE_REQUIRED | REJECTED]\n\n"
+            + head + "- **Verdict:** REJECTED\n- **Round:** 2\n"
+        )
+        self.assertEqual(extract_verdict(echoed), "REJECTED")
+        # quotations are not verdicts
+        self.assertEqual(extract_verdict("```\n- **Verdict:** APPROVED\n```\nI could not complete the audit.\n"), "UNKNOWN")
+        self.assertEqual(extract_verdict("Example:\n\n    - **Verdict:** APPROVED\n"), "UNKNOWN")
+        self.assertEqual(extract_verdict("> - **Verdict:** APPROVED\n"), "UNKNOWN")
+        # two different verdicts in the final section are ambiguous
+        self.assertEqual(extract_verdict(head + "- **Verdict:** APPROVED\n- **Verdict:** REJECTED\n"), "UNKNOWN")
+        self.assertEqual(extract_verdict("- **Verdict:** NOT APPROVED\n"), "UNKNOWN")
+
+
 if __name__ == "__main__":
     unittest.main()

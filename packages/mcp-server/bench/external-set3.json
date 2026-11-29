@@ -1,0 +1,188 @@
+{
+  "schema": "external-bench-set3/v1",
+  "frozenAt": "2026-11-29T16:16:00+01:00",
+  "description": "Held-out Set 3 caller benchmark (10 new target symbols across the 7 pinned repositories, distinct from Set 2, using varied natural caller phrasing). Expected callers and answerFiles were verified directly against the pinned commits prior to running pk-mcp or Serena.",
+  "repos": [
+    {
+      "id": "ky",
+      "name": "sindresorhus/ky",
+      "commit": "3541888878c4d303a8bc2ad61815f4e048f55a5d",
+      "language": "TypeScript",
+      "sourceRoots": ["source"],
+      "extensions": [".ts"],
+      "excludePatterns": [".test."],
+      "cases": [
+        {
+          "id": "CALL3-KY-CLONEDEEP",
+          "kind": "caller",
+          "args": { "query": "Where is cloneDeep called in ky?" },
+          "targetSymbol": "cloneDeep",
+          "expectAnySymbol": ["cloneInitHookOptions", "createInstance"],
+          "answerFiles": ["source/core/Ky.ts", "source/index.ts"]
+        }
+      ]
+    },
+    {
+      "id": "hono",
+      "name": "honojs/hono",
+      "commit": "9c2f2948498434506f9ebc77a213bf67a2da5603",
+      "language": "TypeScript / TSX",
+      "sourceRoots": ["src"],
+      "extensions": [".ts", ".tsx"],
+      "excludePatterns": [".test.", "__tests__"],
+      "cases": [
+        {
+          "id": "CALL3-HONO-SPLITROUTING",
+          "kind": "caller",
+          "args": { "query": "Trace every caller of splitRoutingPath" },
+          "targetSymbol": "splitRoutingPath",
+          "expectAnySymbol": ["basePath", "insert", "getPathPrefixLength"],
+          "answerFiles": [
+            "src/helper/route/index.ts",
+            "src/router/trie-router/node.ts",
+            "src/utils/mount.ts"
+          ]
+        },
+        {
+          "id": "CALL3-HONO-DECODEB64URL",
+          "kind": "caller",
+          "args": { "query": "Which functions use decodeBase64Url?" },
+          "targetSymbol": "decodeBase64Url",
+          "expectAnySymbol": ["decodeJwtPart", "verify"],
+          "answerFiles": ["src/utils/jwt/jwt.ts"]
+        }
+      ]
+    },
+    {
+      "id": "flask",
+      "name": "pallets/flask",
+      "commit": "49943b5a94413a530761350f04e896f76e8d620e",
+      "language": "Python",
+      "sourceRoots": ["src/flask"],
+      "extensions": [".py"],
+      "excludePatterns": [],
+      "cases": [
+        {
+          "id": "CALL3-FLASK-DOTENV",
+          "kind": "caller",
+          "args": { "query": "Find all usages of get_load_dotenv" },
+          "targetSymbol": "get_load_dotenv",
+          "expectAnySymbol": ["run", "__init__"],
+          "expectAnyPathSubstring": ["src/flask/app.py", "src/flask/cli.py"],
+          "answerFiles": ["src/flask/app.py", "src/flask/cli.py"]
+        },
+        {
+          "id": "CALL3-FLASK-SENDFROMDIR",
+          "kind": "caller",
+          "args": { "query": "What invokes send_from_directory in flask?" },
+          "targetSymbol": "send_from_directory",
+          "expectAnySymbol": ["send_static_file"],
+          "expectAnyPathSubstring": ["src/flask/app.py", "src/flask/blueprints.py"],
+          "answerFiles": ["src/flask/app.py", "src/flask/blueprints.py"]
+        }
+      ]
+    },
+    {
+      "id": "fastapi",
+      "name": "fastapi/fastapi",
+      "commit": "05e6df7e906c3decba377c37548019973f40bf15",
+      "language": "Python",
+      "sourceRoots": ["fastapi"],
+      "extensions": [".py"],
+      "excludePatterns": [],
+      "cases": [
+        {
+          "id": "CALL3-FASTAPI-SOLVEDEPS",
+          "kind": "caller",
+          "args": { "query": "List callers of solve_dependencies" },
+          "targetSymbol": "solve_dependencies",
+          "expectAnySymbol": ["app", "_solve_dependencies"],
+          "expectAnyPathSubstring": ["fastapi/routing.py"],
+          "answerFiles": ["fastapi/routing.py", "fastapi/dependencies/utils.py"]
+        },
+        {
+          "id": "CALL3-FASTAPI-FLATMODELS",
+          "kind": "caller",
+          "args": { "query": "Where is get_flat_models_from_fields used?" },
+          "targetSymbol": "get_flat_models_from_fields",
+          "expectAnySymbol": [
+            "get_definitions",
+            "get_flat_models_from_model",
+            "get_openapi"
+          ],
+          "answerFiles": ["fastapi/_compat/v2.py", "fastapi/openapi/utils.py"]
+        }
+      ]
+    },
+    {
+      "id": "gin",
+      "name": "gin-gonic/gin",
+      "commit": "0f09c3a9b4626d9fe9979cf4d0521d6ae32ab646",
+      "language": "Go",
+      "sourceRoots": ["."],
+      "extensions": [".go"],
+      "excludePatterns": ["_test.go"],
+      "cases": [
+        {
+          "id": "CALL3-GIN-CLEANPATH",
+          "kind": "caller",
+          "args": { "query": "Which functions reference cleanPath in gin?" },
+          "targetSymbol": "cleanPath",
+          "expectAnySymbol": ["handleHTTPRequest", "redirectFixedPath"],
+          "answerFiles": ["gin.go"]
+        }
+      ]
+    },
+    {
+      "id": "ripgrep",
+      "name": "BurntSushi/ripgrep",
+      "commit": "3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f",
+      "language": "Rust",
+      "sourceRoots": ["crates"],
+      "extensions": [".rs"],
+      "excludePatterns": [],
+      "cases": [
+        {
+          "id": "CALL3-RG-DETECTBINARY",
+          "kind": "caller",
+          "args": { "query": "Show where detect_binary is invoked" },
+          "targetSymbol": "detect_binary",
+          "expectAnySymbol": [
+            "sink_matched",
+            "sink_before_context",
+            "sink_after_context",
+            "sink_other_context",
+            "run"
+          ],
+          "answerFiles": [
+            "crates/searcher/src/searcher/core.rs",
+            "crates/searcher/src/searcher/glue.rs"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "tanstack-query",
+      "name": "TanStack/query",
+      "commit": "18b1aded329058c074cda6b1c1a08aba73fdc914",
+      "language": "TypeScript / TSX",
+      "sourceRoots": ["packages"],
+      "extensions": [".ts", ".tsx"],
+      "excludePatterns": [".test.", "__tests__", "eslint-plugin"],
+      "cases": [
+        {
+          "id": "CALL3-TQ-HASHKEYOPT",
+          "kind": "caller",
+          "args": { "query": "What calls hashQueryKeyByOptions?" },
+          "targetSymbol": "hashQueryKeyByOptions",
+          "expectAnySymbol": ["build", "defaultQueryOptions", "matchQuery"],
+          "answerFiles": [
+            "packages/query-core/src/queryCache.ts",
+            "packages/query-core/src/queryClient.ts",
+            "packages/query-core/src/utils.ts"
+          ]
+        }
+      ]
+    }
+  ]
+}

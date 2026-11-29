@@ -58,6 +58,10 @@ node packages/mcp-server/dist/cli.js outline \
 node packages/mcp-server/dist/cli.js range \
   src/WidgetCard.tsx 15 30 \
   --project packages/mcp-server/bench/fixtures/tsx-app
+
+# 4. Find callers of a symbol (name-based across catalogued code)
+node packages/mcp-server/dist/cli.js refs WidgetHeader \
+  --project packages/mcp-server/bench/fixtures/tsx-app
 ```
 
 Connect to any MCP client with `.mcp.json` in your project root:
@@ -81,19 +85,21 @@ See [docs/README.md](docs/README.md) or serve `docs/` locally for the full guide
 
 | Languages | Parser | Capabilities & Current Limits |
 | --- | --- | --- |
-| `.ts`, `.tsx`, `.js`, `.jsx`, `.mjs`, `.cjs` | TypeScript Compiler API | Top-level and nested functions/handlers, classes, methods, interfaces, types, enums, JSX `return` blocks, AST `CallExpression` names |
-| `.py` | `web-tree-sitter` (`python`) | Classes (with `parent` nesting), sync/async functions |
+| `.ts`, `.tsx`, `.js`, `.jsx`, `.mjs`, `.cjs` | TypeScript Compiler API | Top-level and nested functions/handlers, classes, constructors, methods (including accessors, `#private`, abstract and arrow-function properties), interfaces, types, enums, namespaces, JSX `return` blocks, AST `CallExpression` names. Not listed: object-literal methods as members, computed names |
+| `.py` | `web-tree-sitter` (`python`) | Classes and sync/async functions with the nearest enclosing class or function as `parent`; a decorated definition starts at its decorator |
 | `.go` | `web-tree-sitter` (`go`) | Functions, method declarations, type specs |
-| `.rs` | `web-tree-sitter` (`rust`) | Functions, structs, traits, `impl` methods (with `parent`) |
-| `.java` | `web-tree-sitter` (`java`) | Classes, interfaces, records, enums, constructors, and methods with enclosing `parent` |
-| `.c`, `.h`, `.cpp` | `web-tree-sitter` (`c`, `cpp`) | Functions, classes/structs (depends on Tree-sitter parse; preprocessor-heavy headers are not expanded) |
+| `.rs` | `web-tree-sitter` (`rust`) | Functions, structs, enums, traits (with method signatures), `impl` and trait methods (with `parent`). Not listed: modules, macros, constants, type aliases |
+| `.java` | `web-tree-sitter` (`java`) | Classes, interfaces, records, enums, annotation types, constructors (including compact record constructors), and methods with enclosing `parent` |
+| `.c`, `.h`, `.cpp` | `web-tree-sitter` (`c`, `cpp`) | Function definitions (including pointer and reference returns), structs, enums, typedefs (C), classes and in-class methods with `parent` (C++). Not listed: prototypes without a body, macros, namespaces, out-of-line `Class::method` parents; preprocessor-heavy headers are not expanded |
 | `.sh`, `.bash` | `web-tree-sitter` (`bash`) | Shell function definitions |
 
 Key operational limits:
 - **Catalog-scoped reads only:** `get_file_outline` and `read_code_range` only access files listed in `knowledge-project.json` or canonical project records (`PROJECT.md`, `docs/project/`), blocking path traversal, symlinks, and uncatalogued files.
 - **Size & range caps:** Records, config, and evidence files over `256 KiB` and catalogued code files over `1 MiB` (or binary / single lines over `16 KiB`) are rejected; `read_code_range` accepts integer 1-indexed bounds spanning at most `250` lines.
-- **Regex call scan for Tree-sitter:** Cross-file call hints in non-JS/TS languages scan identifiers before `(`, not resolved types.
+- **Name-based call scan (no type resolution):** Cross-file callee hints and caller lookups (`pk-mcp refs` and caller-intent `get_project_context` queries) match extracted call identifiers (including identifier-before-`(` scanning in Tree-sitter) rather than resolved types, so a same-named method from another class can match.
 - **When to skip:** On tiny (`< 10`-file) repos, direct file reads often use fewer tokens than repeated `get_project_context` code queries; call `get_project_context` once for session handoff/drift warnings, or use `dedup: true` in follow-up calls.
+- **Budget:** `get_project_context` keeps records, code and outlines together within `budget` (estimated as characters / 4) for budgets of about 300 tokens and up; below that the truncated entry record and the response envelope set a floor. Whole items are dropped and named in `omitted`, never cut mid-function.
+- **Drift verdicts:** `pk-mcp drift` and `tools/check_record_drift.py` share one fixture corpus (`tools/drift-conformance.json`) and must agree. The verdict depends on file content only; uncommitted edits to a referenced file appear as `warnings` in the Node report and as `stale` hints in `get_project_context`. Records must end in `.md`.
 - **No auto-acceptance:** `check_record_drift.py` checks SHA-256 consistency, not semantic correctness; `tools/egm_review.py` appends review notes without changing `status: "proposed"` to `"accepted"`.
 
 ---

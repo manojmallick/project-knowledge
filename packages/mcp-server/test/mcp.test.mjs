@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { sha256 } from "../dist/ast.js";
-import { checkRepoDrift, classifyTask } from "../dist/records.js";
+import { checkRepoDrift, classifyTask, parseCallerIntent } from "../dist/records.js";
 
 const SERVER_DIST = resolve("dist/index.js");
 const CLI_DIST = resolve("dist/cli.js");
@@ -1292,5 +1292,440 @@ test("Phase 2: UPPER_SNAKE const & Bash sibling calls, prose-to-UPPER/Pascal gua
     assert.ok(deploySyms.includes("infra/release.sh#release_ref") && deploySyms.includes("infra/release.sh#wait_ready"), `Expected release_ref + callee wait_ready, got ${JSON.stringify(deploySyms)}`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Hardening regression tests (independent review of 50bea9e)
+// ---------------------------------------------------------------------------
+
+const REPO_ROOT = resolve("../..");
+
+function materialiseConformanceCase(doc, c) {
+  const dir = mkdtempSync(join(tmpdir(), "mcp-conf-"));
+  const files = new Map([
+    [doc.codeFile.path, Buffer.from(doc.codeFile.content, "utf8")],
+    ["PROJECT.md", Buffer.from(doc.defaultProject, "utf8")],
+    ["knowledge-project.json", Buffer.from(JSON.stringify(c.catalog ?? doc.defaultCatalog), "utf8")],
+  ]);
+  for (const [rel, content] of Object.entries(c.files ?? {})) files.set(rel, Buffer.from(content, "utf8"));
+  for (const [rel, content] of Object.entries(c.filesBase64 ?? {})) files.set(rel, Buffer.from(content, "base64"));
+  for (const [rel, raw] of files) {
+    mkdirSync(resolve(dir, rel, ".."), { recursive: true });
+    writeFileSync(join(dir, rel), raw);
+  }
+  return dir;
+}
+
+function runCli(args, cwd) {
+  try {
+    return { code: 0, stdout: execFileSync("node", [CLI_DIST, ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }), stderr: "" };
+  } catch (err) {
+    return { code: err.status, stdout: String(err.stdout ?? ""), stderr: String(err.stderr ?? "") };
+  }
+}
+
+test("Hardening: shared drift conformance fixtures give the expected verdict (Node checker)", () => {
+  const doc = JSON.parse(readFileSync(join(REPO_ROOT, "tools/drift-conformance.json"), "utf8"));
+  assert.ok(doc.cases.length >= 70, "conformance corpus must not shrink");
+  const wrong = [];
+  for (const c of doc.cases) {
+    const dir = materialiseConformanceCase(doc, c);
+    try {
+      const report = checkRepoDrift(dir);
+      if (report.valid !== c.expectValid) wrong.push(`${c.name}: expected valid=${c.expectValid}, got ${report.valid}`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  assert.deepEqual(wrong, []);
+});
+
+test("Hardening: drift verdict ignores git state (warning only), rejects unknown flags and a missing root", () => {
+  const dir = mkdtempSync(join(tmpdir(), "mcp-dirty-"));
+  try {
+    mkdirSync(join(dir, "src"));
+    mkdirSync(join(dir, "docs/project/decisions"), { recursive: true });
+    writeFileSync(join(dir, "PROJECT.md"), "# P\n");
+    writeFileSync(join(dir, "knowledge-project.json"), JSON.stringify({ codeFiles: ["src/a.py"] }));
+    writeFileSync(join(dir, "src/a.py"), "x = 1\n");
+    const git = (...a) => execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...a], { cwd: dir, stdio: "pipe" });
+    const rec = join(dir, "docs/project/decisions/D-0001-x.md");
+    const pin = () => writeFileSync(rec, `---\ncode_refs:\n  - path: src/a.py\n    verified_hash: ${sha256(readFileSync(join(dir, "src/a.py"))).slice(0, 12)}\n---\n# D\n`);
+    pin();
+    git("init", "-q", ".");
+    git("add", "-A");
+    git("commit", "-qm", "init");
+    writeFileSync(join(dir, "src/a.py"), "x = 2\n");
+    pin(); // hash is correct for the uncommitted content
+    const report = checkRepoDrift(dir);
+    assert.equal(report.valid, true, "a correct hash must pass before the change is committed");
+    assert.ok(report.warnings?.some(w => w.reasons.some(r => r.includes("uncommitted change"))), "uncommitted edits are reported as warnings");
+
+    writeFileSync(join(dir, "src/a.py"), "x = 3\n"); // now the pinned hash is wrong
+    assert.equal(runCli(["drift", "--root", dir, "--strict"]).code, 1);
+    for (const typo of ["--strcit", "-strict", "--Strict"]) {
+      const res = runCli(["drift", "--root", dir, typo]);
+      assert.equal(res.code, 1, `misspelled ${typo} must not exit 0 on a stale project`);
+      assert.match(res.stderr, /Unknown option/);
+    }
+    assert.equal(runCli(["drift", "--root", join(dir, "nope"), "--strict"]).code, 1);
+    assert.equal(runCli(["context", "--project", dir, "--query", "x", "--budget", "abc"]).code, 1);
+    assert.equal(runCli(["outline", "src/a.py", "--project", dir, "--limit", "-1"]).code, 1);
+    assert.equal(runCli(["range", "src/a.py", "0x1", "1", "--project", dir]).code, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Hardening: tools reject wrong argument types and never echo absolute paths", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mcp-args-"));
+  try {
+    mkdirSync(join(dir, "src"));
+    writeFileSync(join(dir, "PROJECT.md"), "# P\n");
+    writeFileSync(join(dir, "knowledge-project.json"), JSON.stringify({ codeFiles: ["src/a.ts", "src/gone.ts"] }));
+    writeFileSync(join(dir, "src/a.ts"), "export function a() { return 1; }\n");
+    const bad = [
+      { name: "get_project_context", arguments: { query: 123 } },
+      { name: "get_project_context", arguments: { query: "a", budget: "100" } },
+      { name: "get_project_context", arguments: { query: "a", budget: 0 } },
+      { name: "get_project_context", arguments: { query: "a", dedup: "true" } },
+      { name: "get_file_outline", arguments: { path: ["src/a.ts"] } },
+      { name: "get_file_outline", arguments: { path: "src/a.ts", limit: 0.5 } },
+      { name: "get_file_outline", arguments: { path: "src/a.ts", limit: "2" } },
+      { name: "get_file_outline", arguments: { path: "src/a.ts", offset: -1 } },
+      { name: "get_file_outline", arguments: { path: "src/a.ts", includeCalls: 1 } },
+      { name: "read_code_range", arguments: { path: 5, start: 1, end: 1 } },
+      { name: "read_code_range", arguments: { path: "src/gone.ts", start: 1, end: 1 } },
+      { name: "get_file_outline", arguments: { path: "src/gone.ts" } },
+    ];
+    const good = [
+      { name: "get_project_context", arguments: { query: "a", budget: 500, dedup: false } },
+      { name: "get_file_outline", arguments: { path: "src/a.ts", limit: 100000, offset: 0, includeCalls: true } },
+    ];
+    const res = await runMcpSession(dir, [...bad, ...good]);
+    const results = res.slice(2);
+    bad.forEach((call, i) => {
+      assert.equal(results[i].result.isError, true, `must be rejected: ${JSON.stringify(call)}`);
+      assert.ok(!results[i].result.content[0].text.includes(dir), `error must not contain the absolute project path: ${results[i].result.content[0].text}`);
+    });
+    good.forEach((call, i) => assert.ok(!results[bad.length + i].result.isError, `must be accepted: ${JSON.stringify(call)}`));
+
+    for (const catalog of ['{"codeFiles":"src/a.ts"}', '{"codeFiles":[1,null]}', '{"records":5}', "[]", "{broken"]) {
+      writeFileSync(join(dir, "knowledge-project.json"), catalog);
+      const [, , ctx, range] = await runMcpSession(dir, [
+        { name: "get_project_context", arguments: { query: "anything here" } },
+        { name: "read_code_range", arguments: { path: "PROJECT.md", start: 1, end: 1 } },
+      ]);
+      for (const r of [ctx, range]) {
+        assert.equal(r.result.isError, true);
+        assert.match(r.result.content[0].text, /^knowledge-project\.json/, `catalog ${catalog} must give a clear message, got: ${r.result.content[0].text}`);
+      }
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Hardening: budget bounds records + code + outlines together", async () => {
+  const { buildProjectContext } = await import("../dist/records.js");
+  for (const query of ["How does checkRepoDrift decide a record is stale?", "buildProjectContext", "What is the project scope?"]) {
+    for (const budget of [500, 1000, 2000, 4000]) {
+      const out = await buildProjectContext(REPO_ROOT, query, budget);
+      const tokens = Math.ceil(JSON.stringify(out).length / 4);
+      assert.ok(tokens <= budget, `"${query}" at budget ${budget} returned ~${tokens} tokens`);
+      if (budget >= 2000) assert.ok(out.sources.length >= 1 && (out.code.length > 0 || out.outlines?.length > 0 || out.task === "facts"), "a normal budget still returns code or an outline");
+    }
+  }
+  await assert.rejects(() => buildProjectContext(REPO_ROOT, "x", Number.NaN), /budget/);
+  await assert.rejects(() => buildProjectContext(REPO_ROOT, "x", -5), /budget/);
+});
+
+test("Hardening: outlines cover enums, accessors, pointer returns, in-class methods and one-line containers", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mcp-outline-"));
+  try {
+    mkdirSync(join(dir, "src"));
+    const files = {
+      "src/t.ts": [
+        "export enum Color { Red, Green }",
+        "export class Shop {",
+        "  constructor(private n: number) {}",
+        "  get size(): number { return this.n; }",
+        "  set size(v: number) { this.n = v; }",
+        "  handler = () => { return 1; };",
+        "  static make(): Shop { return new Shop(1); }",
+        "  #priv() { return 3; }",
+        "}",
+        "export default function () { return 1; }",
+        "export namespace NS { export function inner() { return 1; } }",
+        "export abstract class A { abstract m(): void; }",
+      ].join("\n") + "\n",
+      "src/J.java": "class Shop {\n    interface Api { void call(); }\n    enum Color { RED; Color pick() { return RED; } }\n    record Point(int x, int y) {\n        Point { if (x < 0) throw new IllegalArgumentException(); }\n    }\n    @interface Marker {}\n}\n",
+      "src/p.py": "import functools\n\n@functools.cache\ndef decorated(x):\n    return x\n\nclass Outer:\n    async def amethod(self):\n        def local():\n            pass\n        return local\n",
+      "src/r.rs": "pub enum Color { Red }\npub trait Api { fn sig(&self); fn dflt(&self) {} }\nimpl Shop { pub fn new() -> Self { Shop {} } }\n",
+      "src/c.c": "struct point { int x; };\ntypedef struct { int y; } anon_t;\nenum color { RED };\nchar *name(void) { return \"x\"; }\nint **matrix(void) { return 0; }\nint use(struct point *p) { return p->x; }\n",
+      "src/cc.cpp": "class Shop {\npublic:\n  ~Shop() {}\n  int total() const { return 1; }\n  bool operator==(const Shop& o) const { return true; }\n};\nstruct Pod { int x; };\nint* ptr() { return nullptr; }\nenum class Color { Red };\n",
+    };
+    for (const [rel, text] of Object.entries(files)) writeFileSync(join(dir, rel), text);
+    writeFileSync(join(dir, "PROJECT.md"), "# P\n");
+    writeFileSync(join(dir, "knowledge-project.json"), JSON.stringify({ codeFiles: Object.keys(files) }));
+    const res = await runMcpSession(dir, Object.keys(files).map(path => ({ name: "get_file_outline", arguments: { path } })));
+    const outlines = Object.fromEntries(Object.keys(files).map((rel, i) => [rel, JSON.parse(res[2 + i].result.content[0].text).symbols]));
+    const has = (rel, kind, symbol, parent) =>
+      assert.ok(
+        outlines[rel].some(s => s.kind === kind && s.symbol === symbol && (parent === undefined ? true : s.parent === parent)),
+        `${rel}: expected ${kind} ${symbol}${parent ? ` with parent ${parent}` : ""}; got ${JSON.stringify(outlines[rel].map(s => [s.kind, s.symbol, s.parent]))}`,
+      );
+    has("src/t.ts", "enum", "Color");
+    has("src/t.ts", "constructor", "constructor", "Shop");
+    has("src/t.ts", "getter", "size", "Shop");
+    has("src/t.ts", "setter", "size", "Shop");
+    has("src/t.ts", "method", "handler", "Shop");
+    has("src/t.ts", "method", "#priv", "Shop");
+    has("src/t.ts", "function", "default");
+    has("src/t.ts", "namespace", "NS");
+    has("src/t.ts", "function", "inner");
+    has("src/t.ts", "method", "m", "A");
+    has("src/J.java", "method", "call", "Api");
+    has("src/J.java", "method", "pick", "Color");
+    has("src/J.java", "constructor", "Point", "Point");
+    has("src/J.java", "annotation", "Marker");
+    has("src/p.py", "function", "local", "amethod");
+    assert.equal(outlines["src/p.py"].find(s => s.symbol === "decorated").start, 3, "a decorated function starts at its decorator");
+    has("src/r.rs", "enum", "Color");
+    has("src/r.rs", "function", "sig", "Api");
+    has("src/r.rs", "function", "new", "Shop");
+    has("src/c.c", "function", "name");
+    has("src/c.c", "function", "matrix");
+    has("src/c.c", "enum", "color");
+    has("src/c.c", "typedef", "anon_t");
+    assert.equal(outlines["src/c.c"].filter(s => s.symbol === "point").length, 1, "a struct is listed once, where it is defined, not at each use");
+    has("src/cc.cpp", "method", "total", "Shop");
+    has("src/cc.cpp", "method", "~Shop", "Shop");
+    has("src/cc.cpp", "method", "operator==", "Shop");
+    has("src/cc.cpp", "struct", "Pod");
+    has("src/cc.cpp", "function", "ptr");
+    has("src/cc.cpp", "enum", "Color");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Hardening: docs site only loads listed pages and server instructions do not push dedup", async () => {
+  const html = readFileSync(join(REPO_ROOT, "docs/index.html"), "utf8");
+  assert.match(html, /PAGES\.some\(p => p\.path === page\)/, "the route must be checked against the PAGES allow-list before fetch");
+  const [init] = await runMcpSession(QUICKSTART_DIR, []);
+  assert.doesNotMatch(init.result.instructions, /dedup=true on repeats/);
+});
+
+test("Part B: pk-mcp refs and get_project_context caller routing across TS, Python, Go, and Rust", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mcp-poly-callers-"));
+  try {
+    mkdirSync(join(dir, "src"), { recursive: true });
+    writeFileSync(join(dir, "PROJECT.md"), "---\nschema: \"project-records/v1\"\nkind: \"project\"\nid: \"poly-callers\"\n---\n# Poly Callers\n");
+    const files = {
+      "src/service.ts": [
+        "export function computeTax(amount: number) {",
+        "  return amount * 0.1;",
+        "}",
+        "",
+        "export function billOrder(total: number) {",
+        "  return computeTax(total);",
+        "}",
+        "",
+        "export class Alpha {",
+        "  save(value: number) {",
+        "    return computeTax(value);",
+        "  }",
+        "}",
+      ].join("\n") + "\n",
+      "src/other.ts": [
+        "import { Alpha } from './service';",
+        "",
+        "export class Beta {",
+        "  save(value: number) {",
+        "    return value + 1;",
+        "  }",
+        "}",
+        "",
+        "export function useAlpha(a: Alpha) {",
+        "  return a.save(1);",
+        "}",
+        "",
+        "export function useBeta(b: Beta) {",
+        "  return b.save(2);",
+        "}",
+      ].join("\n") + "\n",
+      "src/worker.py": [
+        "def normalize_item(raw):",
+        "    return raw.strip()",
+        "",
+        "class Processor:",
+        "    def process(self, raw):",
+        "        return normalize_item(raw)",
+      ].join("\n") + "\n",
+      "src/handler.go": [
+        "package main",
+        "",
+        "func formatReply(msg string) string {",
+        "\treturn msg",
+        "}",
+        "",
+        "func HandleRequest(msg string) string {",
+        "\treturn formatReply(msg)",
+        "}",
+      ].join("\n") + "\n",
+      "src/engine.rs": [
+        "pub fn score_entry(val: i32) -> i32 {",
+        "    val + 1",
+        "}",
+        "",
+        "pub fn evaluate_batch(val: i32) -> i32 {",
+        "    score_entry(val)",
+        "}",
+      ].join("\n") + "\n",
+    };
+    for (const [rel, text] of Object.entries(files)) writeFileSync(join(dir, rel), text);
+    writeFileSync(join(dir, "knowledge-project.json"), JSON.stringify({
+      schema: "knowledge-project/v1",
+      projectId: "poly-callers",
+      codeFiles: Object.keys(files),
+    }));
+
+    const tsRefs = JSON.parse(runCli(["refs", "computeTax", "--project", dir], REPO_ROOT).stdout);
+    assert.equal(tsRefs.schema, "knowledge-mcp-refs/v1");
+    assert.match(tsRefs.note, /name-based.*not type-resolved/i);
+    assert.ok(tsRefs.references.some(r => r.file === "src/service.ts" && r.enclosingSymbol === "billOrder" && r.line === 6));
+    assert.ok(tsRefs.references.some(r => r.file === "src/service.ts" && r.enclosingSymbol === "save" && r.parent === "Alpha" && r.line === 11));
+
+    const scopedRefs = JSON.parse(runCli(["refs", "computeTax", "--project", dir, "--path", "src/service.ts", "--limit", "1"], REPO_ROOT).stdout);
+    assert.equal(scopedRefs.references.length, 1);
+    assert.equal(scopedRefs.truncated, true);
+
+    // Name-based collision check: `save` matches callers of both Alpha.save and Beta.save.
+    const saveRefs = JSON.parse(runCli(["refs", "save", "--project", dir], REPO_ROOT).stdout);
+    assert.ok(saveRefs.references.some(r => r.file === "src/other.ts" && r.enclosingSymbol === "useAlpha" && r.line === 10));
+    assert.ok(saveRefs.references.some(r => r.file === "src/other.ts" && r.enclosingSymbol === "useBeta" && r.line === 14));
+
+    const pyRefs = JSON.parse(runCli(["refs", "normalize_item", "--project", dir], REPO_ROOT).stdout);
+    assert.ok(pyRefs.references.some(r => r.file === "src/worker.py" && r.enclosingSymbol === "process" && r.parent === "Processor" && r.line === 6));
+
+    const goRefs = JSON.parse(runCli(["refs", "formatReply", "--project", dir], REPO_ROOT).stdout);
+    assert.ok(goRefs.references.some(r => r.file === "src/handler.go" && r.enclosingSymbol === "HandleRequest" && r.line === 8));
+
+    const rsRefs = JSON.parse(runCli(["refs", "score_entry", "--project", dir], REPO_ROOT).stdout);
+    assert.ok(rsRefs.references.some(r => r.file === "src/engine.rs" && r.enclosingSymbol === "evaluate_batch" && r.line === 6));
+
+    for (const badArgs of [
+      ["refs", "--project", dir],
+      ["refs", "computeTax", "--project", dir, "--limit", "0"],
+      ["refs", "computeTax", "--project", dir, "--path", "../secret.ts"],
+      ["refs", "computeTax", "--project", dir, "--path", "src/uncatalogued.ts"],
+    ]) {
+      const bad = runCli(badArgs, REPO_ROOT);
+      assert.notEqual(bad.code, 0, `expected non-zero exit for ${badArgs.join(" ")}`);
+      assert.doesNotMatch(bad.stderr + bad.stdout, new RegExp(dir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+    }
+
+    const res = await runMcpSession(dir, [
+      { name: "get_project_context", arguments: { query: "Who calls computeTax?" } },
+      { name: "get_project_context", arguments: { query: "Who uses normalize_item?" } },
+      { name: "get_project_context", arguments: { query: "Where is formatReply called?" } },
+      { name: "get_project_context", arguments: { query: "Callers of score_entry" } },
+      { name: "get_project_context", arguments: { query: "What does computeTax return?" } },
+      { name: "get_project_context", arguments: { query: "Who calls noSuchFunctionAnywhere?" } },
+    ]);
+
+    const tools = res[1].result.tools.map(t => t.name);
+    assert.deepEqual(tools, ["get_project_context", "get_file_outline", "read_code_range"], "Part B must not add a new MCP tool");
+
+    const tsCtx = JSON.parse(res[2].result.content[0].text);
+    assert.ok(tsCtx.code.some(c => c.path === "src/service.ts" && c.symbol === "billOrder" && c.line === 6));
+    const pyCtx = JSON.parse(res[3].result.content[0].text);
+    assert.ok(pyCtx.code.some(c => c.path === "src/worker.py" && c.symbol === "process" && c.line === 6));
+    const goCtx = JSON.parse(res[4].result.content[0].text);
+    assert.ok(goCtx.code.some(c => c.path === "src/handler.go" && c.symbol === "HandleRequest" && c.line === 8));
+    const rsCtx = JSON.parse(res[5].result.content[0].text);
+    assert.ok(rsCtx.code.some(c => c.path === "src/engine.rs" && c.symbol === "evaluate_batch" && c.line === 6));
+
+    const defCtx = JSON.parse(res[6].result.content[0].text);
+    assert.ok(defCtx.code.some(c => c.path === "src/service.ts" && c.symbol === "computeTax"), "non-caller query must still return definition");
+
+    const fallbackCtx = JSON.parse(res[7].result.content[0].text);
+    assert.equal(fallbackCtx.schema, "knowledge-mcp-context/v1");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Part B: checked counts code_refs references identically in Node and Python drift reports", () => {
+  const runPyDrift = root => {
+    const script = join(REPO_ROOT, "tools/check_record_drift.py");
+    try {
+      return JSON.parse(execFileSync("python3", [script, "--root", root], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }));
+    } catch (err) {
+      return JSON.parse(String(err.stdout || "{}"));
+    }
+  };
+  for (const [label, root, expected] of [
+    ["quickstart", QUICKSTART_DIR, 1],
+    ["repo root", REPO_ROOT, 5],
+  ]) {
+    const nodeOut = JSON.parse(runCli(["drift", "--root", root], REPO_ROOT).stdout);
+    const pyOut = runPyDrift(root);
+    assert.equal(nodeOut.checked, pyOut.checked, `${label}: Node checked=${nodeOut.checked} must match Python checked=${pyOut.checked}`);
+    assert.equal(nodeOut.checked, expected, `${label}: expected ${expected} checked code_refs`);
+  }
+});
+
+test("Part B followup: table-driven caller-intent wording checks (positive and negative)", () => {
+  const cases = [
+    // Positive caller-intent phrasings (including singular "caller of" and "where X is invoked")
+    { query: "Who calls computeTax?", expected: ["computeTax"] },
+    { query: "Who calls Alpha.save() or Beta.save()?", expected: ["Alpha.save", "save", "Beta.save"] },
+    { query: "Who uses is_body_allowed_for_status_code?", expected: ["is_body_allowed_for_status_code"] },
+    { query: "Who invokes `#calculateRetryDelay`?", expected: ["#calculateRetryDelay"] },
+    { query: "Who references validateHeader?", expected: ["validateHeader"] },
+    { query: "What calls hashQueryKeyByOptions?", expected: ["hashQueryKeyByOptions"] },
+    { query: "What invokes send_from_directory in flask?", expected: ["send_from_directory"] },
+    { query: "Which functions use decodeBase64Url?", expected: ["decodeBase64Url"] },
+    { query: "Which methods call formatReply in this service?", expected: ["formatReply"] },
+    { query: "Which functions reference cleanPath in gin?", expected: ["cleanPath"] },
+    { query: "Callers of score_entry", expected: ["score_entry"] },
+    { query: "Trace every caller of splitRoutingPath", expected: ["splitRoutingPath"] },
+    { query: "Find the direct caller of normalize_item", expected: ["normalize_item"] },
+    { query: "List callers of solve_dependencies", expected: ["solve_dependencies"] },
+    { query: "Find all usages of get_load_dotenv", expected: ["get_load_dotenv"] },
+    { query: "Show references to QueryCache.build", expected: ["QueryCache.build", "build"] },
+    { query: "Where is formatReply called?", expected: ["formatReply"] },
+    { query: "Where is get_flat_models_from_fields used?", expected: ["get_flat_models_from_fields"] },
+    { query: "Where is cloneDeep called in ky?", expected: ["cloneDeep"] },
+    { query: "Show where detect_binary is invoked", expected: ["detect_binary"] },
+    { query: "Find where cleanPath is called in gin", expected: ["cleanPath"] },
+    { query: "Where are validateAndMerge and mergeHooks used?", expected: ["validateAndMerge", "mergeHooks"] },
+    { query: "Show where cloneDeep or mergeHooks are referenced", expected: ["cloneDeep", "mergeHooks"] },
+
+    // Negative phrasings that must NOT be routed as caller queries
+    { query: "", expected: null },
+    { query: "   ", expected: null },
+    { query: "Where is calculateBudget?", expected: null },
+    { query: "Where is cloneDeep defined?", expected: null },
+    { query: "Where is cleanPath implemented?", expected: null },
+    { query: "What does computeTax return?", expected: null },
+    { query: "How does decodeBase64Url work?", expected: null },
+    { query: "Which file defines splitRoutingPath?", expected: null },
+    { query: "Which module exports QueryClient?", expected: null },
+    { query: "Explain the memory usage of parseBuffer", expected: null },
+    { query: "How does a mutable reference to State behave?", expected: null },
+    { query: "When is detect_binary invoked during streaming?", expected: null },
+    { query: "Is send_from_directory safe with user paths?", expected: null },
+    { query: "What calls for strict drift checking in this repo?", expected: null },
+    { query: "How do callers pass options to normalizeRetryOptions?", expected: null },
+    { query: "Find the definition and implementation of hashQueryKeyByOptions", expected: null },
+    { query: "What arguments does get_load_dotenv take?", expected: null },
+  ];
+  assert.ok(cases.length >= 30, `expected >= 30 test phrasings, got ${cases.length}`);
+  for (const { query, expected } of cases) {
+    assert.deepEqual(parseCallerIntent(query), expected, `query=${JSON.stringify(query)}`);
   }
 });

@@ -8,12 +8,14 @@ Implemented in [packages/mcp-server](../../packages/mcp-server/src/index.ts) usi
 
 ## Exposed Tools
 
+Arguments are type-checked. A wrong type (for example `budget: "100"`, `dedup: "true"`, `limit: 0.5`) is rejected with `isError: true` instead of being coerced or ignored. Error messages name repository-relative paths only.
+
 ### `get_project_context`
-Fetches routed canonical records, `code_refs`/git staleness warnings, `evidenceAlerts`, bounded complete AST symbol bodies (`<= 5` top symbols + bounded cross-file callees), and `outlines` for oversized symbols across all catalogued files. Record text and code blocks respect `budget`. Repeat calls return full text by default so compacted sessions still receive content; pass `dedup: true` to omit unchanged records/symbols already sent in the same MCP session.
+Fetches routed canonical records, `code_refs`/git staleness warnings, `evidenceAlerts`, bounded complete AST symbol bodies (`<= 5` top symbols + bounded cross-file callees), and `outlines` for oversized symbols across all catalogued files. When the query asks who calls or uses a symbol (`who calls ...`, `who uses ...`, `where is <X> called/used`, `callers of <X>`), it inverts extracted call names across the catalog and returns matching caller snippets (`file`, enclosing `symbol`, `line`), falling back to regular context search if none match. Records, code blocks and outlines together stay within `budget` (characters / 4) for budgets of about 300 tokens and up; whole items that do not fit are dropped and named in `omitted` (at most 6 entries plus a `more_omitted:N` count). Repeat calls return full text by default so compacted sessions still receive content; pass `dedup: true` to omit unchanged records/symbols already sent in the same MCP session. Use it only while the earlier results are still in the agent's context: the server cannot know that a client has compacted them away.
 
 - **Arguments:**
   - `query` (`string`, required): Question, symbol name, or task description.
-  - `budget` (`number`, optional): Estimated token budget (default `4000`).
+  - `budget` (`number`, optional): Estimated token budget, greater than 0 (default `4000`).
   - `dedup` (`boolean`, optional): Omit unchanged records/symbols already returned earlier in this session (default `false`).
 
 ### `get_file_outline`
@@ -21,8 +23,8 @@ Returns AST symbol outlines (`symbol`, `kind`, `start`, `end`, optional `parent`
 
 - **Arguments:**
   - `path` (`string`, required): Repository-relative file path.
-  - `limit` (`number`, optional): Max symbols returned (default `150`, max `500`).
-  - `offset` (`number`, optional): Pagination offset (default `0`).
+  - `limit` (`integer`, optional): Max symbols returned, at least 1 (default `150`, capped at `500`).
+  - `offset` (`integer`, optional): Pagination offset, at least 0 (default `0`).
   - `includeCalls` (`boolean`, optional): Include call names per symbol (default `false`).
 
 ### `read_code_range`
@@ -39,12 +41,12 @@ Reads an exact bounded line range from a catalogued file (`<= 1 MiB` and `<= 16 
 
 | Extensions | Parser | Extracted Symbols & Limits |
 | --- | --- | --- |
-| `.ts`, `.tsx`, `.js`, `.jsx`, `.mjs`, `.cjs` | TypeScript Compiler API | Functions, classes, methods, interfaces, types, enums, nested arrow/function handlers, JSX `return` blocks; AST `CallExpression`s |
-| `.py` | `web-tree-sitter` (`tree-sitter-python.wasm`) | Classes (parent nesting), sync/async functions |
+| `.ts`, `.tsx`, `.js`, `.jsx`, `.mjs`, `.cjs` | TypeScript Compiler API | Functions, classes, constructors, methods (accessors, `#private`, abstract, arrow-function properties), interfaces, types, enums, namespaces, nested arrow/function handlers, JSX `return` blocks; AST `CallExpression`s |
+| `.py` | `web-tree-sitter` (`tree-sitter-python.wasm`) | Classes and sync/async functions; `parent` is the nearest enclosing class or function; decorators are inside the range |
 | `.go` | `web-tree-sitter` (`tree-sitter-go.wasm`) | Functions, method declarations, type declarations |
-| `.rs` | `web-tree-sitter` (`tree-sitter-rust.wasm`) | Functions, structs, traits, `impl` methods with `parent` |
-| `.java` | `web-tree-sitter` (`tree-sitter-java.wasm`) | Classes, interfaces, records, enums, constructors, methods with enclosing `parent` |
-| `.c`, `.h`, `.cpp` | `web-tree-sitter` (`tree-sitter-c.wasm`, `tree-sitter-cpp.wasm`) | Functions, structs/classes (header/out-of-line coverage depends on Tree-sitter parse) |
+| `.rs` | `web-tree-sitter` (`tree-sitter-rust.wasm`) | Functions, structs, enums, traits and their method signatures, `impl`/trait methods with `parent` |
+| `.java` | `web-tree-sitter` (`tree-sitter-java.wasm`) | Classes, interfaces, records, enums, annotation types, constructors (incl. compact), methods with enclosing `parent` |
+| `.c`, `.h`, `.cpp` | `web-tree-sitter` (`tree-sitter-c.wasm`, `tree-sitter-cpp.wasm`) | Function definitions incl. pointer/reference returns, structs, enums, C typedefs, C++ classes and in-class methods with `parent`; prototypes without a body and macros are not listed |
 | `.sh`, `.bash` | `web-tree-sitter` (`tree-sitter-bash.wasm`) | Shell function definitions |
 
-Note: Call extraction for Tree-sitter languages uses identifier-before-`(` text scanning rather than type-checked call resolution.
+Note: Call extraction for Tree-sitter languages uses identifier-before-`(` text scanning rather than type-checked call resolution, and caller matching in `get_project_context` / `pk-mcp refs` is name-based rather than type-resolved (so it can list a same-named function or method from another class or type).

@@ -494,6 +494,13 @@
         return;
       }
 
+      // Only the pages listed above may be loaded: the route comes from the URL and must never
+      // reach fetch() or a link target unchecked.
+      if (!PAGES.some(p => p.path === page)) {
+        location.hash = "#home";
+        return;
+      }
+
       landingView.classList.add("hidden");
       docsLayout.classList.remove("hidden");
       document.querySelectorAll("aside.left a.nav-link").forEach(a => {
