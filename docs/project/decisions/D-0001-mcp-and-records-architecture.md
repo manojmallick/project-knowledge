@@ -9,7 +9,7 @@ basis: "observed_implementation"
 decided: "2026-11-25"
 recorded: "2026-11-25"
 evidence: ["docs/project/SCOPE.md"]
-code_refs: [{"path": "packages/mcp-server/src/cli.ts", "verified_hash": "bc088273d93d"}, {"path": "tools/check_record_drift.py", "verified_hash": "e962426ebe5e"}]
+code_refs: [{"path": "packages/mcp-server/src/cli.ts", "verified_hash": "0ed9dbe2f772"}, {"path": "tools/check_record_drift.py", "verified_hash": "e962426ebe5e"}]
 supersedes: []
 ---
 # D-0001 — MCP Server and Bounded Record Architecture

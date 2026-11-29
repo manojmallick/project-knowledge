@@ -9,6 +9,7 @@ import {
   lookupExactSymbolFiles,
   MAX_CODE_FILE_BYTES,
   MAX_CODE_LINE_BYTES,
+  queryCallerFiles,
   queryCandidateFiles,
   sha256,
   tokenizeText,
@@ -29,12 +30,37 @@ export interface CodeBlock {
   ref: string;
   path: string;
   symbol: string;
+  parent?: string;
   kind: string;
   start: number;
   end: number;
+  line?: number;
   text: string;
-  completeSymbol: true;
+  completeSymbol: boolean;
   directCalls?: string[];
+}
+
+export interface CallerReference {
+  file: string;
+  enclosingSymbol: string;
+  parent?: string;
+  kind: string;
+  start: number;
+  end: number;
+  line: number;
+  text: string;
+}
+
+export interface FindReferencesResult {
+  schema: "knowledge-mcp-refs/v1";
+  projectId: string;
+  symbol: string;
+  path?: string;
+  note: string;
+  totalReferences: number;
+  truncated: boolean;
+  references: CallerReference[];
+  skippedFiles?: SkippedCatalogFile[];
 }
 
 export interface OutlinePreview {
@@ -441,9 +467,14 @@ function parseFrontmatter(text: string): Record<string, unknown> {
   return result;
 }
 
-function checkRecordStaleness(root: string, text: string, dirtyFiles: Set<string>): { stale: boolean; reasons: string[] } {
+function checkRecordStaleness(
+  root: string,
+  text: string,
+  dirtyFiles: Set<string>,
+): { stale: boolean; reasons: string[]; refsChecked: number } {
   const reasons: string[] = [];
   const fm = parseFrontmatter(text);
+  let refsChecked = 0;
 
   if (fm.__malformedCodeRefs) {
     reasons.push("malformed code_refs frontmatter");
@@ -455,6 +486,7 @@ function checkRecordStaleness(root: string, text: string, dirtyFiles: Set<string
         reasons.push("invalid code_ref entry");
         continue;
       }
+      refsChecked++;
       const p = (ref as Record<string, unknown>).path as string;
       const expectedHash = (ref as Record<string, unknown>).verified_hash;
       try {
@@ -487,7 +519,7 @@ function checkRecordStaleness(root: string, text: string, dirtyFiles: Set<string
       }
     }
   }
-  return { stale: reasons.length > 0, reasons };
+  return { stale: reasons.length > 0, reasons, refsChecked };
 }
 
 const gitDirtyCache = new Map<string, { at: number; dirty: Set<string> }>();
@@ -513,6 +545,7 @@ function gitDirtyFiles(root: string): Set<string> {
 export function classifyTask(query: string): "facts" | "behavior" | "evidence" | "maintenance" {
   if (/^(?:please\s+)?(?:plan|update|implement|change|maintain|write a plan)\b/i.test(query)) return "maintenance";
   if (
+    parseCallerIntent(query) ||
     /\b(function|rejects?|accepts?|boundary|return|implemented|implementation|component|props|hook)\b/i.test(query) ||
     /\b[a-z]{2,}[A-Z][a-zA-Z0-9]*\b/.test(query) ||
     /\b[A-Z][a-z0-9]+(?:[A-Z][a-zA-Z0-9]*)+\b/.test(query) ||
@@ -522,6 +555,57 @@ export function classifyTask(query: string): "facts" | "behavior" | "evidence" |
   }
   if (/\b(evidence|observation|sandbox|replay|validated|validation|coverage|verified|E-[a-z0-9-]+)\b/i.test(query)) return "evidence";
   return "facts";
+}
+
+const CALLER_IGNORE_TOKENS = new Set([
+  "this", "that", "these", "those", "it", "them", "function", "functions",
+  "method", "methods", "class", "classes", "symbol", "symbols", "code", "file",
+  "the", "a", "an",
+]);
+
+function expandTargetTokens(rawClause: string): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (tok: string) => {
+    const clean = tok.replace(/^[`'"]+|[`'"+.,:;!?]+$/g, "").replace(/\(\)$/, "");
+    if (clean.length < 2 || CALLER_IGNORE_TOKENS.has(clean.toLowerCase())) return;
+    if (!seen.has(clean)) {
+      seen.add(clean);
+      out.push(clean);
+    }
+    if (clean.includes(".")) {
+      const leaf = clean.split(".").pop();
+      if (leaf && leaf.length >= 2 && !CALLER_IGNORE_TOKENS.has(leaf.toLowerCase()) && !seen.has(leaf)) {
+        seen.add(leaf);
+        out.push(leaf);
+      }
+    }
+  };
+  for (const part of rawClause.split(/\s+(?:or|and)\s+/i)) {
+    const m = /^[`'"]?([#A-Za-z_][#A-Za-z0-9_.]*)(?:\(\))?[`'"]?/.exec(part.trim());
+    if (m) add(m[1]);
+  }
+  return out;
+}
+
+/** Detect caller-intent queries such as "who calls X", "who uses X", "where is X called/used", or "callers of X". */
+export function parseCallerIntent(query: string): string[] | null {
+  const q = query.trim();
+  if (!q) return null;
+  const symClause = "([`'\"#A-Za-z_][`'\".#A-Za-z0-9_()]*(?:\\s+(?:or|and)\\s+[`'\"#A-Za-z_][`'\".#A-Za-z0-9_()]*)?)";
+  const patterns = [
+    new RegExp(`\\b(?:who|what)\\s+(?:calls?|uses?|invokes?|references?)\\s+${symClause}`, "i"),
+    new RegExp(`\\bwhich\\s+(?:[a-z]+\\s+){1,2}?(?:calls?|uses?|invokes?|references?)\\s+${symClause}`, "i"),
+    new RegExp(`\\b(?:callers|usages|references)\\s+(?:of|to|for)\\s+${symClause}`, "i"),
+    new RegExp(`\\bwhere\\s+(?:is|are)\\s+${symClause}(?:\\s+[a-z0-9_./-]+){0,2}?\\s+(?:called|used|invoked|referenced)\\b`, "i"),
+  ];
+  for (const re of patterns) {
+    const m = re.exec(q);
+    if (!m) continue;
+    const targets = expandTargetTokens(m[1]);
+    if (targets.length > 0) return targets;
+  }
+  return null;
 }
 
 export interface SessionSeen {
@@ -717,9 +801,8 @@ export function checkRepoDrift(root: string) {
     try {
       const abs = safeLocalFile(realRoot, rel);
       const text = readFileSync(abs, "utf8");
-      const fm = parseFrontmatter(text);
-      if (Array.isArray(fm.code_refs) || Array.isArray(fm.evidence) || fm.__malformedCodeRefs) checked++;
       const d = checkRecordStaleness(realRoot, text, dirty);
+      checked += d.refsChecked;
       // The verdict depends on file content only, so it matches tools/check_record_drift.py and
       // a pre-commit run. Uncommitted edits are reported as warnings, never as a failure.
       const hard = d.reasons.filter(r => !r.startsWith("uncommitted change in "));
@@ -727,11 +810,223 @@ export function checkRepoDrift(root: string) {
       if (hard.length) stale.push({ record: rel, reasons: hard });
       if (soft.length) warnings.push({ record: rel, reasons: soft });
     } catch (err) {
-      checked++;
       stale.push({ record: rel, reasons: [err instanceof Error ? err.message : String(err)] });
     }
   }
   return { schema: "record-drift/v1", valid: stale.length === 0, checked, stale, ...(warnings.length ? { warnings } : {}) };
+}
+
+const REFS_NAME_BASED_NOTE =
+  "Name-based AST/text call scan (not type-resolved); results may include a same-named function from another class or module.";
+
+function isDampedPath(rel: string): boolean {
+  return (
+    /(?:^|\/)(?:__tests__|tests?|test|test-utils|e2e|fixtures?|__mocks__|mocks?)\/|\.(?:test|spec|stories)\.[a-z0-9]+$|(?:^|\/)fake-[^/]+\.[a-z0-9]+$/i.test(
+      rel,
+    ) ||
+    /\.d\.[cm]?ts$/i.test(rel) ||
+    /(?:^|\/)(?:generated|__generated__)\//i.test(rel)
+  );
+}
+
+function validatePathScope(realRoot: string, rawPath: string, codeFiles: string[]): (rel: string) => boolean {
+  const clean = rawPath.replace(/\/+$/, "");
+  if (
+    !clean ||
+    clean.length > 240 ||
+    isAbsolute(clean) ||
+    clean.includes("\\") ||
+    clean.split("/").some(p => !p || p === "." || p === ".." || [".git", "node_modules"].includes(p) || p.startsWith(".env"))
+  ) {
+    throw new Error(`Unsafe relative path: ${rawPath}`);
+  }
+  const abs = resolve(realRoot, clean);
+  if (!abs.startsWith(realRoot + sep)) throw new Error(`Path escapes project root: ${rawPath}`);
+  let curr = realRoot;
+  for (const part of clean.split("/")) {
+    curr = resolve(curr, part);
+    try {
+      if (lstatSync(curr).isSymbolicLink()) throw new Error(`Symlink not supported: ${clean}`);
+    } catch (err) {
+      if (err instanceof Error && err.message.startsWith("Symlink not supported: ")) throw err;
+      throw new Error(`Path is not in knowledge-project.json catalog: ${clean}`);
+    }
+  }
+  const exactMatch = codeFiles.includes(clean);
+  const dirPrefix = `${clean}/`;
+  const hasDirMatches = codeFiles.some(f => f.startsWith(dirPrefix));
+  if (!exactMatch && !hasDirMatches) {
+    throw new Error(`Path is not in knowledge-project.json catalog: ${clean}`);
+  }
+  return rel => rel === clean || rel.startsWith(dirPrefix);
+}
+
+function findMatchingCallLines(lines: string[], sym: SymbolEntry, callName: string): number[] {
+  const escaped = callName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const prefix = /^[A-Za-z0-9_]/.test(callName) ? "\\b" : "";
+  const callRe = new RegExp(`${prefix}${escaped}\\s*\\(`);
+  const wordRe = new RegExp(`${prefix}${escaped}\\b`);
+  const lo = Math.max(1, sym.start);
+  const hi = Math.min(lines.length, sym.end);
+
+  const codeCallLines: number[] = [];
+  const anyCallLines: number[] = [];
+  const wordLines: number[] = [];
+  for (let ln = lo; ln <= hi; ln++) {
+    const raw = lines[ln - 1] ?? "";
+    const trimmed = raw.trim();
+    const isComment = /^(?:\/\/|#|\/\*|\*)/.test(trimmed);
+    if (callRe.test(raw)) {
+      anyCallLines.push(ln);
+      if (!isComment) codeCallLines.push(ln);
+    } else if (!isComment && wordRe.test(raw)) {
+      wordLines.push(ln);
+    }
+  }
+  if (codeCallLines.length > 0) return codeCallLines;
+  if (anyCallLines.length > 0) return anyCallLines;
+  if (wordLines.length > 0) return wordLines;
+  return [lo];
+}
+
+export async function findReferences(
+  root: string,
+  symbolQuery: string | string[],
+  opts?: {
+    path?: string;
+    limit?: number;
+    preloaded?: {
+      rawCatalog: ProjectCatalog;
+      verifiedCatalog: ReturnType<typeof getVerifiedCodeFiles>;
+    };
+  },
+): Promise<FindReferencesResult> {
+  const targetList = Array.isArray(symbolQuery) ? symbolQuery : expandTargetTokens(symbolQuery);
+  const displaySymbol = Array.isArray(symbolQuery) ? targetList.join(" | ") : symbolQuery.trim();
+  if (targetList.length === 0 || !displaySymbol) {
+    throw new Error("'symbol' must be a non-empty string");
+  }
+  const limit = opts?.limit ?? 25;
+  if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1) {
+    throw new Error("'limit' must be an integer >= 1");
+  }
+
+  const realRoot = realpathSync(root);
+  let catalog: ProjectCatalog;
+  let verifiedCatalog: ReturnType<typeof getVerifiedCodeFiles>;
+  if (opts?.preloaded) {
+    catalog = opts.preloaded.rawCatalog;
+    verifiedCatalog = opts.preloaded.verifiedCatalog;
+  } else {
+    const catalogPath = safeLocalFile(realRoot, "knowledge-project.json");
+    const preparedCatalog = getPreparedCatalog(realRoot, catalogPath);
+    catalog = preparedCatalog.rawCatalog;
+    verifiedCatalog = getVerifiedCodeFiles(preparedCatalog);
+  }
+
+  const codeFiles = catalog.codeFiles ?? [];
+  const pathAllowed = opts?.path ? validatePathScope(realRoot, opts.path, codeFiles) : () => true;
+  const skippedByPath = new Map<string, string>(verifiedCatalog.skipped.map(s => [s.path, s.reason]));
+
+  const { candidates, skipped: runtimeSkipped } = await queryCallerFiles(realRoot, verifiedCatalog.files, targetList);
+  for (const s of runtimeSkipped) skippedByPath.set(s.path, s.reason);
+
+  const exactTargetSet = new Set(targetList);
+  const lowerTargetSet = new Set(targetList.map(t => t.toLowerCase()));
+  const filteredCandidates = candidates.filter(c => pathAllowed(c.rel));
+
+  // Prefer exact-case call matches across the catalog when any exist.
+  let hasExactCaseMatch = false;
+  for (const { ast } of filteredCandidates) {
+    if (ast.symbols.some(s => s.calls.some(c => exactTargetSet.has(c)))) {
+      hasExactCaseMatch = true;
+      break;
+    }
+  }
+
+  const allRefs: CallerReference[] = [];
+  for (const { rel, abs, ast } of filteredCandidates) {
+    const matchingSyms = ast.symbols.filter(s =>
+      s.calls.some(c => (hasExactCaseMatch ? exactTargetSet.has(c) : lowerTargetSet.has(c.toLowerCase()))),
+    );
+    if (matchingSyms.length === 0) continue;
+
+    let lines: string[];
+    try {
+      lines = readFileSync(abs, "utf8").split(/\r?\n/);
+    } catch {
+      continue;
+    }
+
+    // Collect every call line across matched symbols, keeping only the tightest (innermost) enclosing symbol per line.
+    const matchedCallNames = new Set<string>();
+    for (const s of matchingSyms) {
+      for (const c of s.calls) {
+        if (hasExactCaseMatch ? exactTargetSet.has(c) : lowerTargetSet.has(c.toLowerCase())) matchedCallNames.add(c);
+      }
+    }
+
+    const lineMatches = new Map<number, SymbolEntry>();
+    for (const sym of matchingSyms) {
+      for (const callName of sym.calls) {
+        if (!matchedCallNames.has(callName)) continue;
+        for (const ln of findMatchingCallLines(lines, sym, callName)) {
+          const prev = lineMatches.get(ln);
+          const span = sym.end - sym.start;
+          const prevSpan = prev ? prev.end - prev.start : Infinity;
+          if (!prev || span < prevSpan || (span === prevSpan && sym.start > prev.start)) {
+            lineMatches.set(ln, sym);
+          }
+        }
+      }
+    }
+
+    const seenCallerKeys = new Set<string>();
+    const orderedLines = [...lineMatches.entries()].sort((a, b) => a[0] - b[0]);
+    for (const [ln, sym] of orderedLines) {
+      const key = `${sym.symbol}:${sym.start}:${sym.end}`;
+      if (seenCallerKeys.has(key)) continue;
+      seenCallerKeys.add(key);
+      const lineText = (lines[ln - 1] ?? "").trim();
+      const text = lineText.length > 220 ? `${lineText.slice(0, 217)}...` : lineText;
+      allRefs.push({
+        file: rel,
+        enclosingSymbol: sym.symbol,
+        ...(sym.parent ? { parent: sym.parent } : {}),
+        kind: sym.kind,
+        start: sym.start,
+        end: sym.end,
+        line: ln,
+        text,
+      });
+    }
+  }
+
+  allRefs.sort(
+    (a, b) =>
+      Number(isDampedPath(a.file)) - Number(isDampedPath(b.file)) ||
+      a.file.localeCompare(b.file) ||
+      a.line - b.line ||
+      a.enclosingSymbol.localeCompare(b.enclosingSymbol),
+  );
+
+  const skippedFiles = [...skippedByPath.entries()]
+    .filter(([p]) => pathAllowed(p))
+    .map(([path, reason]) => ({ path, reason }))
+    .sort((a, b) => a.path.localeCompare(b.path));
+
+  const bounded = allRefs.slice(0, limit);
+  return {
+    schema: "knowledge-mcp-refs/v1",
+    projectId: catalog.projectId ?? posix.basename(realRoot),
+    symbol: displaySymbol,
+    ...(opts?.path ? { path: opts.path.replace(/\/+$/, "") } : {}),
+    note: REFS_NAME_BASED_NOTE,
+    totalReferences: allRefs.length,
+    truncated: allRefs.length > bounded.length,
+    references: bounded,
+    ...(skippedFiles.length ? { skippedFiles } : {}),
+  };
 }
 
 export async function buildProjectContext(
@@ -812,15 +1107,26 @@ export async function buildProjectContext(
     }
   }
 
-  // 2. O(k) Inverted-index symbol lookup across ALL cataloged files (no 64-file cap!)
+  // 2. Caller-intent reference inversion or O(k) inverted-index symbol lookup across ALL cataloged files
   const codeFiles = catalog.codeFiles ?? [];
   const symbolCandidates: { file: string; entry: SymbolEntry; score: number; rankScore: number; abs: string; exactBonus: number }[] = [];
+  const callerTargets = parseCallerIntent(query);
   const runCodeSearch = task === "behavior" || task === "maintenance" || qTokens.size >= 2;
   const verifiedCatalog = getVerifiedCodeFiles(preparedCatalog);
   const resolvedFiles = runCodeSearch ? verifiedCatalog.files : [];
   const skippedByPath = new Map<string, string>(verifiedCatalog.skipped.map(s => [s.path, s.reason]));
 
-  if (runCodeSearch) {
+  let matchedCallers: CallerReference[] = [];
+  if (callerTargets) {
+    const callerRes = await findReferences(realRoot, callerTargets, {
+      limit: 25,
+      preloaded: { rawCatalog: catalog, verifiedCatalog },
+    });
+    for (const s of callerRes.skippedFiles ?? []) skippedByPath.set(s.path, s.reason);
+    matchedCallers = callerRes.references;
+  }
+
+  if (runCodeSearch && matchedCallers.length === 0) {
     const queryWords = new Set(query.toLowerCase().match(/[a-z0-9_]+/g) ?? []);
     const queryRawWords = new Set(query.match(/[a-zA-Z0-9_]+/g) ?? []);
     const queryAllCaps = new Set((query.match(/\b[A-Z][A-Z0-9_]{1,}\b/g) ?? []).map(w => w.toLowerCase()));
@@ -950,8 +1256,8 @@ export async function buildProjectContext(
   const omitted: string[] = [];
 
   const maxTotalBudgetChars = Math.max(250, budgetTokens * 4);
-  // When the query matched code, records may take at most half the budget so the code it asked about still fits.
-  const docShare = symbolCandidates.length > 0 ? 0.5 : 0.75;
+  // When the query matched code or callers, records may take at most half the budget so code still fits.
+  const docShare = matchedCallers.length > 0 || symbolCandidates.length > 0 ? 0.5 : 0.75;
   const maxDocChars = Math.min(12000, Math.floor(maxTotalBudgetChars * docShare));
   const boundedDocs: RecordDoc[] = [];
   let usedDocChars = 0;
@@ -993,7 +1299,29 @@ export async function buildProjectContext(
   const maxOutlines = 2;
   const maxOutlineChars = Math.min(3500, remainingChars);
 
-  const topCand = symbolCandidates[0];
+  if (matchedCallers.length > 0) {
+    for (const refItem of matchedCallers) {
+      const cost = jsonCost(refItem.text);
+      if (usedChars + cost > maxTotalChars) {
+        omitted.push(`${refItem.file}#${refItem.enclosingSymbol}:reference_exceeds_budget`);
+        continue;
+      }
+      usedChars += cost;
+      codeBlocks.push({
+        ref: `C${codeBlocks.length + 1}`,
+        path: refItem.file,
+        symbol: refItem.enclosingSymbol,
+        ...(refItem.parent ? { parent: refItem.parent } : {}),
+        kind: refItem.kind,
+        start: refItem.start,
+        end: refItem.end,
+        line: refItem.line,
+        text: refItem.text,
+        completeSymbol: false,
+      });
+    }
+  } else {
+    const topCand = symbolCandidates[0];
   const topSemantic = Math.max(0, (topCand?.score ?? 0) - (topCand?.exactBonus ?? 0));
   const filteredCandidates = topCand
     ? symbolCandidates.filter(c =>
@@ -1182,6 +1510,7 @@ export async function buildProjectContext(
     if (codeBlocks.length >= maxSymbols) break;
     await appendPrimaryCand(cand);
   }
+  }
 
   const evidenceAlerts: { id: string; path: string; status: "stale" | "failed" }[] = [];
   for (const evPath of catalog.evidenceFiles ?? []) {
@@ -1259,7 +1588,7 @@ export async function buildProjectContext(
   });
 
   const formattedCode = codeBlocks.map(b => {
-    const key = `${b.path}#${b.symbol}`;
+    const key = b.line !== undefined ? `${b.path}#${b.symbol}:${b.line}` : `${b.path}#${b.symbol}`;
     const hash = sha256(b.text);
     const seen = dedup && sessionSeen?.code.get(key) === hash;
     if (sessionSeen) sessionSeen.code.set(key, hash);
@@ -1268,9 +1597,11 @@ export async function buildProjectContext(
         ref: b.ref,
         path: b.path,
         symbol: b.symbol,
+        ...(b.parent ? { parent: b.parent } : {}),
         kind: b.kind,
         start: b.start,
         end: b.end,
+        ...(b.line !== undefined ? { line: b.line } : {}),
         alreadySentInSession: true,
       };
     }

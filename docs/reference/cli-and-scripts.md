@@ -12,10 +12,11 @@ node packages/mcp-server/dist/cli.js serve [--project .]
 node packages/mcp-server/dist/cli.js context --query "<text>" [--project .] [--budget 4000]
 node packages/mcp-server/dist/cli.js outline <path> [--project .] [--limit 150]
 node packages/mcp-server/dist/cli.js range <path> <start> <end> [--project .]
+node packages/mcp-server/dist/cli.js refs <symbol> [--project .] [--limit 25] [--path <rel>]
 node packages/mcp-server/dist/cli.js drift [--root .] [--strict]
 ```
 
-Unknown options are an error (exit 1), so a misspelled `--strict` cannot pass silently. `--budget` and `--limit` must be positive numbers and `<start>`/`<end>` whole line numbers. `drift` reports uncommitted edits to referenced files under `warnings`; they do not change the verdict.
+Unknown options are an error (exit 1), so a misspelled `--strict` cannot pass silently. `--budget` and `--limit` must be positive numbers and `<start>`/`<end>` whole line numbers. `refs` returns `{ file, enclosingSymbol, line }` entries by inverting extracted call names across the catalog (`--path` optionally scopes to a catalogued file or prefix and uses relative paths only in errors); matching is name-based rather than type-resolved, so same-named methods from unrelated classes can match. `drift` reports checked `code_refs` references (matching `tools/check_record_drift.py`) and lists uncommitted edits to referenced files under `warnings`; warnings do not change the verdict.
 
 ## Benchmarks (`packages/mcp-server/bench/`)
 - `node packages/mcp-server/bench/run.mjs --strict`: Runs offline MCP fixtures, polyglot AST checks, temp-dir drift sandboxes, and 1,000-file scale latency checks, exiting nonzero on any failure.

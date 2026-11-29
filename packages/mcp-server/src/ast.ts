@@ -30,8 +30,10 @@ export interface FileAstCache {
 export interface RepoSearchIndex {
   tokenToFiles: Map<string, Set<string>>;
   exactSymToFiles: Map<string, Set<string>>;
+  callToFiles: Map<string, Set<string>>;
   fileTokens: Map<string, string[]>;
   fileSyms: Map<string, string[]>;
+  fileCalls: Map<string, string[]>;
   fileMeta: Map<string, { abs: string; mtimeMs: number; ctimeMs: number; size: number }>;
   skippedFiles: Map<string, string>;
 }
@@ -740,12 +742,16 @@ function removeFromRepoIndex(idx: RepoSearchIndex, relPath: string): void {
   for (const sym of idx.fileSyms.get(relPath) ?? []) {
     idx.exactSymToFiles.get(sym)?.delete(relPath);
   }
+  for (const callee of idx.fileCalls.get(relPath) ?? []) {
+    idx.callToFiles.get(callee)?.delete(relPath);
+  }
 }
 
 function evictFile(idx: RepoSearchIndex, relPath: string, absPath?: string): void {
   removeFromRepoIndex(idx, relPath);
   idx.fileTokens.delete(relPath);
   idx.fileSyms.delete(relPath);
+  idx.fileCalls.delete(relPath);
   const meta = idx.fileMeta.get(relPath);
   idx.fileMeta.delete(relPath);
   if (absPath) cache.delete(absPath);
@@ -757,19 +763,21 @@ export interface CandidateQueryResult {
   skipped: { path: string; reason: string }[];
 }
 
-export async function queryCandidateFiles(
+type CatalogFileInput = { rel: string; abs: string; mtimeMs?: number; ctimeMs?: number; size?: number };
+
+async function ensureRepoIndex(
   rootKey: string,
-  files: { rel: string; abs: string; mtimeMs?: number; ctimeMs?: number; size?: number }[],
-  qTokens: Set<string>,
-  query: string,
-): Promise<CandidateQueryResult> {
+  files: CatalogFileInput[],
+): Promise<{ idx: RepoSearchIndex; skipped: { path: string; reason: string }[] }> {
   let idx = repoIndexes.get(rootKey);
   if (!idx) {
     idx = {
       tokenToFiles: new Map(),
       exactSymToFiles: new Map(),
+      callToFiles: new Map(),
       fileTokens: new Map(),
       fileSyms: new Map(),
+      fileCalls: new Map(),
       fileMeta: new Map(),
       skippedFiles: new Map(),
     };
@@ -812,6 +820,7 @@ export async function queryCandidateFiles(
       removeFromRepoIndex(idx, rel);
       const ast = await getFileAst(abs, rel);
       const symNames = [...new Set(ast.symbols.map(s => s.symbol.toLowerCase()))];
+      const callNames = [...new Set(ast.symbols.flatMap(s => s.calls.map(c => c.toLowerCase())))];
       for (const tok of ast.tokens) {
         let set = idx.tokenToFiles.get(tok);
         if (!set) { set = new Set(); idx.tokenToFiles.set(tok, set); }
@@ -822,8 +831,14 @@ export async function queryCandidateFiles(
         if (!set) { set = new Set(); idx.exactSymToFiles.set(sym, set); }
         set.add(rel);
       }
+      for (const callee of callNames) {
+        let set = idx.callToFiles.get(callee);
+        if (!set) { set = new Set(); idx.callToFiles.set(callee, set); }
+        set.add(rel);
+      }
       idx.fileTokens.set(rel, ast.tokens);
       idx.fileSyms.set(rel, symNames);
+      idx.fileCalls.set(rel, callNames);
       idx.fileMeta.set(rel, { abs, mtimeMs: ast.mtimeMs, ctimeMs: ast.ctimeMs, size: ast.size });
       if (!prev) knownCount++;
     } catch (err) {
@@ -845,6 +860,30 @@ export async function queryCandidateFiles(
     }
   }
 
+  const skipped = [...idx.skippedFiles.entries()]
+    .map(([path, reason]) => ({ path, reason }))
+    .sort((a, b) => a.path.localeCompare(b.path));
+  return { idx, skipped };
+}
+
+function collectCandidateAsts(idx: RepoSearchIndex, rels: Iterable<string>): { rel: string; abs: string; ast: FileAstCache }[] {
+  const out: { rel: string; abs: string; ast: FileAstCache }[] = [];
+  for (const rel of rels) {
+    const meta = idx.fileMeta.get(rel);
+    if (!meta) continue;
+    const ast = cache.get(meta.abs);
+    if (ast) out.push({ rel, abs: meta.abs, ast });
+  }
+  return out;
+}
+
+export async function queryCandidateFiles(
+  rootKey: string,
+  files: CatalogFileInput[],
+  qTokens: Set<string>,
+  query: string,
+): Promise<CandidateQueryResult> {
+  const { idx, skipped } = await ensureRepoIndex(rootKey, files);
   const candidateRels = new Set<string>();
   for (const tok of qTokens) {
     for (const rel of idx.tokenToFiles.get(tok) ?? []) candidateRels.add(rel);
@@ -853,18 +892,20 @@ export async function queryCandidateFiles(
   for (const w of queryWords) {
     for (const rel of idx.exactSymToFiles.get(w) ?? []) candidateRels.add(rel);
   }
+  return { candidates: collectCandidateAsts(idx, candidateRels), skipped };
+}
 
-  const out: { rel: string; abs: string; ast: FileAstCache }[] = [];
-  for (const rel of candidateRels) {
-    const meta = idx.fileMeta.get(rel);
-    if (!meta) continue;
-    const ast = cache.get(meta.abs);
-    if (ast) out.push({ rel, abs: meta.abs, ast });
+export async function queryCallerFiles(
+  rootKey: string,
+  files: CatalogFileInput[],
+  targetSymbols: Iterable<string>,
+): Promise<CandidateQueryResult> {
+  const { idx, skipped } = await ensureRepoIndex(rootKey, files);
+  const candidateRels = new Set<string>();
+  for (const sym of targetSymbols) {
+    for (const rel of idx.callToFiles.get(sym.toLowerCase()) ?? []) candidateRels.add(rel);
   }
-  const skipped = [...idx.skippedFiles.entries()]
-    .map(([path, reason]) => ({ path, reason }))
-    .sort((a, b) => a.path.localeCompare(b.path));
-  return { candidates: out, skipped };
+  return { candidates: collectCandidateAsts(idx, candidateRels), skipped };
 }
 
 export function lookupExactSymbolFiles(rootKey: string, symbols: Iterable<string>): string[] {

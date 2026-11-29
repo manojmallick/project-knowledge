@@ -3,15 +3,16 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { getFileAst, sha256 } from "./ast.js";
 import { startMcpServer } from "./index.js";
-import { buildProjectContext, checkRepoDrift, resolveCatalogFile } from "./records.js";
+import { buildProjectContext, checkRepoDrift, findReferences, resolveCatalogFile } from "./records.js";
 
-const VALUE_FLAGS = new Set(["--project", "--root", "--query", "--budget", "--limit"]);
+const VALUE_FLAGS = new Set(["--project", "--root", "--query", "--budget", "--limit", "--path"]);
 // Flags each command accepts. Anything else is an error: a misspelled `--strict` must not pass silently.
 const COMMAND_FLAGS: Record<string, string[]> = {
   serve: ["--project", "--root"],
   context: ["--project", "--root", "--query", "--budget"],
   outline: ["--project", "--root", "--limit"],
   range: ["--project", "--root"],
+  refs: ["--project", "--root", "--limit", "--path"],
   drift: ["--project", "--root", "--strict"],
 };
 
@@ -53,6 +54,7 @@ Usage:
   pk-mcp context --query "<text>" [--project <dir>] [--budget 4000]
   pk-mcp outline <path> [--project <dir>] [--limit 150]
   pk-mcp range <path> <start> <end> [--project <dir>]
+  pk-mcp refs <symbol> [--project <dir>] [--limit 25] [--path <rel>]
   pk-mcp drift [--root <dir>] [--strict]`);
     return;
   }
@@ -107,6 +109,12 @@ Usage:
       sha256: sha256(text),
       text: lines.slice(start - 1, end).join("\n"),
     }, null, 2));
+  } else if (cmd === "refs") {
+    const symbol = positional[0];
+    if (!symbol) throw new Error("Missing <symbol>");
+    const limit = positiveNumber(flags.get("--limit"), 25, "--limit", true);
+    const scopePath = flags.get("--path");
+    console.log(JSON.stringify(await findReferences(projectRoot, symbol, { limit, ...(scopePath ? { path: scopePath } : {}) }), null, 2));
   } else if (cmd === "drift") {
     const report = checkRepoDrift(projectRoot);
     console.log(JSON.stringify(report, null, 2));

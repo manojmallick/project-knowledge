@@ -1517,3 +1517,163 @@ test("Hardening: docs site only loads listed pages and server instructions do no
   const [init] = await runMcpSession(QUICKSTART_DIR, []);
   assert.doesNotMatch(init.result.instructions, /dedup=true on repeats/);
 });
+
+test("Part B: pk-mcp refs and get_project_context caller routing across TS, Python, Go, and Rust", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mcp-poly-callers-"));
+  try {
+    mkdirSync(join(dir, "src"), { recursive: true });
+    writeFileSync(join(dir, "PROJECT.md"), "---\nschema: \"project-records/v1\"\nkind: \"project\"\nid: \"poly-callers\"\n---\n# Poly Callers\n");
+    const files = {
+      "src/service.ts": [
+        "export function computeTax(amount: number) {",
+        "  return amount * 0.1;",
+        "}",
+        "",
+        "export function billOrder(total: number) {",
+        "  return computeTax(total);",
+        "}",
+        "",
+        "export class Alpha {",
+        "  save(value: number) {",
+        "    return computeTax(value);",
+        "  }",
+        "}",
+      ].join("\n") + "\n",
+      "src/other.ts": [
+        "import { Alpha } from './service';",
+        "",
+        "export class Beta {",
+        "  save(value: number) {",
+        "    return value + 1;",
+        "  }",
+        "}",
+        "",
+        "export function useAlpha(a: Alpha) {",
+        "  return a.save(1);",
+        "}",
+        "",
+        "export function useBeta(b: Beta) {",
+        "  return b.save(2);",
+        "}",
+      ].join("\n") + "\n",
+      "src/worker.py": [
+        "def normalize_item(raw):",
+        "    return raw.strip()",
+        "",
+        "class Processor:",
+        "    def process(self, raw):",
+        "        return normalize_item(raw)",
+      ].join("\n") + "\n",
+      "src/handler.go": [
+        "package main",
+        "",
+        "func formatReply(msg string) string {",
+        "\treturn msg",
+        "}",
+        "",
+        "func HandleRequest(msg string) string {",
+        "\treturn formatReply(msg)",
+        "}",
+      ].join("\n") + "\n",
+      "src/engine.rs": [
+        "pub fn score_entry(val: i32) -> i32 {",
+        "    val + 1",
+        "}",
+        "",
+        "pub fn evaluate_batch(val: i32) -> i32 {",
+        "    score_entry(val)",
+        "}",
+      ].join("\n") + "\n",
+    };
+    for (const [rel, text] of Object.entries(files)) writeFileSync(join(dir, rel), text);
+    writeFileSync(join(dir, "knowledge-project.json"), JSON.stringify({
+      schema: "knowledge-project/v1",
+      projectId: "poly-callers",
+      codeFiles: Object.keys(files),
+    }));
+
+    const tsRefs = JSON.parse(runCli(["refs", "computeTax", "--project", dir], REPO_ROOT).stdout);
+    assert.equal(tsRefs.schema, "knowledge-mcp-refs/v1");
+    assert.match(tsRefs.note, /name-based.*not type-resolved/i);
+    assert.ok(tsRefs.references.some(r => r.file === "src/service.ts" && r.enclosingSymbol === "billOrder" && r.line === 6));
+    assert.ok(tsRefs.references.some(r => r.file === "src/service.ts" && r.enclosingSymbol === "save" && r.parent === "Alpha" && r.line === 11));
+
+    const scopedRefs = JSON.parse(runCli(["refs", "computeTax", "--project", dir, "--path", "src/service.ts", "--limit", "1"], REPO_ROOT).stdout);
+    assert.equal(scopedRefs.references.length, 1);
+    assert.equal(scopedRefs.truncated, true);
+
+    // Name-based collision check: `save` matches callers of both Alpha.save and Beta.save.
+    const saveRefs = JSON.parse(runCli(["refs", "save", "--project", dir], REPO_ROOT).stdout);
+    assert.ok(saveRefs.references.some(r => r.file === "src/other.ts" && r.enclosingSymbol === "useAlpha" && r.line === 10));
+    assert.ok(saveRefs.references.some(r => r.file === "src/other.ts" && r.enclosingSymbol === "useBeta" && r.line === 14));
+
+    const pyRefs = JSON.parse(runCli(["refs", "normalize_item", "--project", dir], REPO_ROOT).stdout);
+    assert.ok(pyRefs.references.some(r => r.file === "src/worker.py" && r.enclosingSymbol === "process" && r.parent === "Processor" && r.line === 6));
+
+    const goRefs = JSON.parse(runCli(["refs", "formatReply", "--project", dir], REPO_ROOT).stdout);
+    assert.ok(goRefs.references.some(r => r.file === "src/handler.go" && r.enclosingSymbol === "HandleRequest" && r.line === 8));
+
+    const rsRefs = JSON.parse(runCli(["refs", "score_entry", "--project", dir], REPO_ROOT).stdout);
+    assert.ok(rsRefs.references.some(r => r.file === "src/engine.rs" && r.enclosingSymbol === "evaluate_batch" && r.line === 6));
+
+    for (const badArgs of [
+      ["refs", "--project", dir],
+      ["refs", "computeTax", "--project", dir, "--limit", "0"],
+      ["refs", "computeTax", "--project", dir, "--path", "../secret.ts"],
+      ["refs", "computeTax", "--project", dir, "--path", "src/uncatalogued.ts"],
+    ]) {
+      const bad = runCli(badArgs, REPO_ROOT);
+      assert.notEqual(bad.code, 0, `expected non-zero exit for ${badArgs.join(" ")}`);
+      assert.doesNotMatch(bad.stderr + bad.stdout, new RegExp(dir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+    }
+
+    const res = await runMcpSession(dir, [
+      { name: "get_project_context", arguments: { query: "Who calls computeTax?" } },
+      { name: "get_project_context", arguments: { query: "Who uses normalize_item?" } },
+      { name: "get_project_context", arguments: { query: "Where is formatReply called?" } },
+      { name: "get_project_context", arguments: { query: "Callers of score_entry" } },
+      { name: "get_project_context", arguments: { query: "What does computeTax return?" } },
+      { name: "get_project_context", arguments: { query: "Who calls noSuchFunctionAnywhere?" } },
+    ]);
+
+    const tools = res[1].result.tools.map(t => t.name);
+    assert.deepEqual(tools, ["get_project_context", "get_file_outline", "read_code_range"], "Part B must not add a new MCP tool");
+
+    const tsCtx = JSON.parse(res[2].result.content[0].text);
+    assert.ok(tsCtx.code.some(c => c.path === "src/service.ts" && c.symbol === "billOrder" && c.line === 6));
+    const pyCtx = JSON.parse(res[3].result.content[0].text);
+    assert.ok(pyCtx.code.some(c => c.path === "src/worker.py" && c.symbol === "process" && c.line === 6));
+    const goCtx = JSON.parse(res[4].result.content[0].text);
+    assert.ok(goCtx.code.some(c => c.path === "src/handler.go" && c.symbol === "HandleRequest" && c.line === 8));
+    const rsCtx = JSON.parse(res[5].result.content[0].text);
+    assert.ok(rsCtx.code.some(c => c.path === "src/engine.rs" && c.symbol === "evaluate_batch" && c.line === 6));
+
+    const defCtx = JSON.parse(res[6].result.content[0].text);
+    assert.ok(defCtx.code.some(c => c.path === "src/service.ts" && c.symbol === "computeTax"), "non-caller query must still return definition");
+
+    const fallbackCtx = JSON.parse(res[7].result.content[0].text);
+    assert.equal(fallbackCtx.schema, "knowledge-mcp-context/v1");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Part B: checked counts code_refs references identically in Node and Python drift reports", () => {
+  const runPyDrift = root => {
+    const script = join(REPO_ROOT, "tools/check_record_drift.py");
+    try {
+      return JSON.parse(execFileSync("python3", [script, "--root", root], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }));
+    } catch (err) {
+      return JSON.parse(String(err.stdout || "{}"));
+    }
+  };
+  for (const [label, root, expected] of [
+    ["quickstart", QUICKSTART_DIR, 1],
+    ["repo root", REPO_ROOT, 5],
+  ]) {
+    const nodeOut = JSON.parse(runCli(["drift", "--root", root], REPO_ROOT).stdout);
+    const pyOut = runPyDrift(root);
+    assert.equal(nodeOut.checked, pyOut.checked, `${label}: Node checked=${nodeOut.checked} must match Python checked=${pyOut.checked}`);
+    assert.equal(nodeOut.checked, expected, `${label}: expected ${expected} checked code_refs`);
+  }
+});
