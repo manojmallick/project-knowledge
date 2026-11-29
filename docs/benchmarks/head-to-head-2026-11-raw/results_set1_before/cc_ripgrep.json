@@ -1,0 +1,81 @@
+[
+  {
+    "repo": "ripgrep",
+    "id": "RG-SEARCHER",
+    "status": "fail",
+    "outTok": 6316,
+    "ms": 64.5,
+    "indexMs": 655847.8,
+    "indexedFiles": 91,
+    "totalChunks": 788,
+    "matchedCount": 0,
+    "totalReq": 2,
+    "matchedSyms": [],
+    "missedSyms": [
+      "Searcher",
+      "SearcherBuilder"
+    ],
+    "matchedPaths": [],
+    "missedPaths": []
+  },
+  {
+    "repo": "ripgrep",
+    "id": "RG-PRINTER",
+    "status": "fail",
+    "outTok": 6394,
+    "ms": 44.9,
+    "indexMs": 655847.8,
+    "indexedFiles": 91,
+    "totalChunks": 788,
+    "matchedCount": 0,
+    "totalReq": 3,
+    "matchedSyms": [],
+    "missedSyms": [
+      "Standard",
+      "JSON",
+      "Summary"
+    ],
+    "matchedPaths": [],
+    "missedPaths": []
+  },
+  {
+    "repo": "ripgrep",
+    "id": "RG-REGEX",
+    "status": "partial",
+    "outTok": 5774,
+    "ms": 35.8,
+    "indexMs": 655847.8,
+    "indexedFiles": 91,
+    "totalChunks": 788,
+    "matchedCount": 1,
+    "totalReq": 2,
+    "matchedSyms": [
+      "RegexMatcher"
+    ],
+    "missedSyms": [
+      "RegexMatcherBuilder"
+    ],
+    "matchedPaths": [],
+    "missedPaths": []
+  },
+  {
+    "repo": "ripgrep",
+    "id": "RG-WALK",
+    "status": "partial",
+    "outTok": 6051,
+    "ms": 30.6,
+    "indexMs": 655847.8,
+    "indexedFiles": 91,
+    "totalChunks": 788,
+    "matchedCount": 1,
+    "totalReq": 2,
+    "matchedSyms": [
+      "WalkParallel"
+    ],
+    "missedSyms": [
+      "WalkBuilder"
+    ],
+    "matchedPaths": [],
+    "missedPaths": []
+  }
+]

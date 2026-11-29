@@ -5,8 +5,11 @@ Each decision/record may include in YAML frontmatter:
   code_refs: [{"path": "src/service.ts", "verified_hash": "a1b2c3d4e5f6"}]
 
 Usage:
-  python3 tools/check_record_drift.py --root . [--strict] [--explain] [--propose proposal.json]
+  python3 tools/check_record_drift.py --root . [--strict] [--explain] [--propose proposal.json] [--defer-symbol-pins]
   python3 tools/check_record_drift.py --root . --refresh docs/project/decisions/D-0002.md
+
+Symbol pins (entries with "symbol") need a parser, which this script does not have: it fails them.
+--defer-symbol-pins lists them as deferred instead, and is only safe where `pk-mcp drift --strict` also runs.
 """
 import argparse
 from datetime import datetime, timezone
@@ -16,7 +19,7 @@ import os
 import re
 import sys
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional
 
 
 MAX_FILE_BYTES = 256 * 1024
@@ -48,368 +51,11 @@ def sha256_prefix(path: Path, length: int = 12) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()[:length]
 
 
-def sha256_text_prefix(text: str, length: int = 12) -> str:
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:length]
-
-
-_CONTROL_FLOW_KEYWORDS = frozenset({
-    "if", "else", "for", "while", "switch", "catch", "return", "throw", "new",
-    "await", "typeof", "delete", "void", "sizeof", "select", "match", "loop",
-})
-_PY_DEF_RE = re.compile(r"^(?:async\s+)?def\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(")
-_PY_CLASS_RE = re.compile(r"^class\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:[:(\[]|$)")
-_JS_EXTS = {".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"}
-_CPP_JAVA_EXTS = {".java", ".c", ".h", ".cpp"}
-_JS_FUNC_RE = re.compile(
-    r"^(?:export\s+(?:default\s+)?)?(?:declare\s+)?(?:async\s+)?function\*?\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(?:<[^>]*>)?\s*\("
+SYMBOL_PIN_MESSAGE = (
+    "symbol pin cannot be verified by the Python checker (it has no parser); "
+    "`pk-mcp drift` is required: node packages/mcp-server/dist/cli.js drift --root <project> --strict"
 )
-_JS_ARROW_RE = re.compile(
-    r"^(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(?::[^=]+)?=\s*(?:async\s+)?(?:function\b|\([^)]*\)\s*(?::[^=]+)?=>|[A-Za-z_$][A-Za-z0-9_$]*\s*=>)"
-)
-_JS_CLASS_RE = re.compile(r"^(?:export\s+(?:default\s+)?)?(?:abstract\s+)?class\s+([A-Za-z_$][A-Za-z0-9_$]*)\b")
-_JS_TYPE_RE = re.compile(r"^(?:export\s+)?(interface|type|enum|namespace)\s+([A-Za-z_$][A-Za-z0-9_$]*)\b")
-_JS_METHOD_RE = re.compile(
-    r"^(?:(?:public|private|protected|static|readonly|override|abstract|async|get|set)\s+)*([#A-Za-z_$][A-Za-z0-9_$]*)\s*(?:<[^>]*>)?\s*\("
-)
-_GO_FUNC_RE = re.compile(r"^func\s+(?:\((?:[A-Za-z_][A-Za-z0-9_]*\s+)?\*?([A-Za-z_][A-Za-z0-9_]*)\s*\)\s*)?([A-Za-z_][A-Za-z0-9_]*)\s*(?:\[[^\]]*\]\s*)?\(")
-_GO_TYPE_RE = re.compile(r"^type\s+([A-Za-z_][A-Za-z0-9_]*)\s+(?:struct|interface)\b")
-_RS_FN_RE = re.compile(
-    r'^(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?(?:extern\s+(?:"[^"]+"\s+)?)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\b'
-)
-_RS_TYPE_RE = re.compile(r"^(?:pub(?:\([^)]*\))?\s+)?(?:struct|enum|trait|mod)\s+([A-Za-z_][A-Za-z0-9_]*)\b")
-_RS_IMPL_RE = re.compile(r"^impl(?:<[^>]*>)?\s+(?:[A-Za-z0-9_:<>]+\s+for\s+)?([A-Za-z_][A-Za-z0-9_]*)\b")
-_SH_FUNC_RE = re.compile(r"^(?:function\s+([A-Za-z_][A-Za-z0-9_-]*)(?:\s*\(\))?|([A-Za-z_][A-Za-z0-9_-]*)\s*\(\))")
-_JAVA_TYPE_RE = re.compile(r"^(?:(?:public|private|protected|static|final|abstract|sealed)\s+)*(?:class|interface|enum|record|struct)\s+([A-Za-z_][A-Za-z0-9_]*)\b")
-_JAVA_FUNC_RE = re.compile(r"^(?:[\w:<>*&\s\[\]]+\s+)?([~A-Za-z_][A-Za-z0-9_]*)\s*\(")
-
-
-def _extract_python_symbol_spans(lines: List[str]) -> List[dict]:
-    """Deterministic Python AST-free symbol boundary extractor matching Node records.ts."""
-    prev_non_blank = [0] * (len(lines) + 1)
-    last_code = 0
-    for idx, line in enumerate(lines, 1):
-        stripped = line.strip()
-        if stripped and not (not line.startswith((" ", "\t")) and stripped.startswith("#")):
-            last_code = idx
-        prev_non_blank[idx] = last_code
-
-    symbols: List[dict] = []
-    stack: List[dict] = []
-    in_triple: Optional[str] = None
-
-    for ln, raw in enumerate(lines, 1):
-        line_started_in_str = in_triple is not None
-        i = 0
-        escaped = False
-        while i < len(raw):
-            ch = raw[i]
-            if in_triple is not None:
-                if escaped:
-                    escaped = False
-                    i += 1
-                    continue
-                if ch == "\\":
-                    escaped = True
-                    i += 1
-                    continue
-                if raw.startswith(in_triple, i):
-                    in_triple = None
-                    i += 3
-                    continue
-                i += 1
-                continue
-            if ch == "#":
-                break
-            if raw.startswith('"""', i) or raw.startswith("'''", i):
-                in_triple = raw[i : i + 3]
-                i += 3
-                continue
-            if ch in ('"', "'"):
-                q = ch
-                i += 1
-                esc = False
-                while i < len(raw):
-                    if esc:
-                        esc = False
-                    elif raw[i] == "\\":
-                        esc = True
-                    elif raw[i] == q:
-                        break
-                    i += 1
-            i += 1
-
-        if line_started_in_str:
-            continue
-        stripped = raw.lstrip(" \t")
-        if not stripped or stripped.startswith("#"):
-            continue
-        expanded = raw[: len(raw) - len(stripped)].replace("\t", "    ")
-        indent = len(expanded)
-
-        m_def = _PY_DEF_RE.match(stripped)
-        m_cls = None if m_def else _PY_CLASS_RE.match(stripped)
-        if not m_def and not m_cls:
-            continue
-
-        start_ln = ln
-        while start_ln > 1:
-            above = lines[start_ln - 2]
-            ab_stripped = above.lstrip(" \t")
-            ab_ind = len(above[: len(above) - len(ab_stripped)].replace("\t", "    "))
-            if ab_stripped.startswith("@") and ab_ind == indent:
-                start_ln -= 1
-            else:
-                break
-
-        close_at = max(1, prev_non_blank[start_ln - 1])
-        while stack and stack[-1]["indent"] >= indent:
-            top = stack.pop()
-            top["end"] = max(top["start"], close_at)
-
-        parent = stack[-1]["name"] if stack else None
-        name = m_def.group(1) if m_def else m_cls.group(1)
-        kind = "function" if m_def else "class"
-        entry = {"name": name, "kind": kind, "parent": parent, "start": start_ln, "end": ln, "indent": indent, "scopeOnly": False}
-        stack.append(entry)
-        symbols.append(entry)
-
-    eof_line = max(1, prev_non_blank[len(lines)])
-    while stack:
-        top = stack.pop()
-        top["end"] = max(top["start"], eof_line)
-    return symbols
-
-
-def _scan_brace_code_lines(lines: List[str], hash_comments: bool) -> List[dict]:
-    """Strip string literals and comments while tracking brace depth per line."""
-    out: List[dict] = []
-    depth = 0
-    in_block = False
-    in_quote: Optional[str] = None
-    for raw in lines:
-        depth_before = depth
-        chars: list[str] = []
-        i = 0
-        n = len(raw)
-        while i < n:
-            ch = raw[i]
-            nxt = raw[i + 1] if i + 1 < n else ""
-            if in_block:
-                if ch == "*" and nxt == "/":
-                    in_block = False
-                    chars.extend([" ", " "])
-                    i += 2
-                    continue
-                chars.append(" ")
-                i += 1
-                continue
-            if in_quote is not None:
-                if ch == "\\":
-                    chars.extend([" ", " "])
-                    i += 2
-                    continue
-                if ch == in_quote:
-                    in_quote = None
-                chars.append(" ")
-                i += 1
-                continue
-            if ch == "/" and nxt == "*":
-                in_block = True
-                chars.extend([" ", " "])
-                i += 2
-                continue
-            if ch == "/" and nxt == "/":
-                break
-            if hash_comments and ch == "#" and (i == 0 or raw[i - 1].isspace()):
-                break
-            if ch in ('"', "'", "`"):
-                in_quote = ch
-                chars.append(" ")
-                i += 1
-                continue
-            if ch == "{":
-                depth += 1
-            elif ch == "}":
-                depth = max(0, depth - 1)
-            chars.append(ch)
-            i += 1
-        if in_quote in ('"', "'"):
-            in_quote = None
-        out.append({"code": "".join(chars), "depthBefore": depth_before, "depthAfter": depth})
-    return out
-
-
-def _match_brace_decl(ext: str, trimmed: str, depth_before: int, scope_stack: List[dict]) -> Optional[dict]:
-    if not trimmed or trimmed.startswith(("}", "//", "/*")):
-        return None
-    top_container = next((s for s in reversed(scope_stack) if s["isContainer"]), None)
-    parent = top_container["name"] if top_container else None
-
-    if ext in _JS_EXTS:
-        m = _JS_FUNC_RE.match(trimmed)
-        if m:
-            return {"name": m.group(1), "kind": "function", "parent": parent, "isContainer": False, "scopeOnly": False, "singleStmt": False}
-        m = _JS_ARROW_RE.match(trimmed)
-        if m:
-            return {"name": m.group(1), "kind": "function", "parent": parent, "isContainer": False, "scopeOnly": False, "singleStmt": False}
-        m = _JS_CLASS_RE.match(trimmed)
-        if m:
-            return {"name": m.group(1), "kind": "class", "parent": parent, "isContainer": True, "scopeOnly": False, "singleStmt": False}
-        m = _JS_TYPE_RE.match(trimmed)
-        if m:
-            is_ns = m.group(1) == "namespace"
-            return {"name": m.group(2), "kind": m.group(1), "parent": parent, "isContainer": is_ns, "scopeOnly": False, "singleStmt": m.group(1) in {"type", "interface"}}
-        if top_container and top_container["kind"] == "class" and depth_before == top_container["bodyDepth"]:
-            m = _JS_METHOD_RE.match(trimmed)
-            if m and m.group(1) not in _CONTROL_FLOW_KEYWORDS:
-                return {"name": m.group(1), "kind": "method", "parent": top_container["name"], "isContainer": False, "scopeOnly": False, "singleStmt": False}
-        return None
-
-    if ext == ".go":
-        m = _GO_FUNC_RE.match(trimmed)
-        if m:
-            return {"name": m.group(2), "kind": "function", "parent": m.group(1), "isContainer": False, "scopeOnly": False, "singleStmt": False}
-        m = _GO_TYPE_RE.match(trimmed)
-        if m:
-            return {"name": m.group(1), "kind": "type", "parent": None, "isContainer": True, "scopeOnly": False, "singleStmt": False}
-        return None
-
-    if ext == ".rs":
-        m = _RS_FN_RE.match(trimmed)
-        if m:
-            return {"name": m.group(1), "kind": "function", "parent": parent, "isContainer": False, "scopeOnly": False, "singleStmt": False}
-        m = _RS_TYPE_RE.match(trimmed)
-        if m:
-            return {"name": m.group(1), "kind": "type", "parent": parent, "isContainer": True, "scopeOnly": False, "singleStmt": False}
-        m = _RS_IMPL_RE.match(trimmed)
-        if m:
-            return {"name": m.group(1), "kind": "impl", "parent": None, "isContainer": True, "scopeOnly": True, "singleStmt": False}
-        return None
-
-    if ext in {".sh", ".bash"}:
-        m = _SH_FUNC_RE.match(trimmed)
-        if m:
-            return {"name": m.group(1) or m.group(2), "kind": "function", "parent": None, "isContainer": False, "scopeOnly": False, "singleStmt": False}
-        return None
-
-    if ext in _CPP_JAVA_EXTS:
-        m = _JAVA_TYPE_RE.match(trimmed)
-        if m:
-            return {"name": m.group(1), "kind": "class", "parent": parent, "isContainer": True, "scopeOnly": False, "singleStmt": False}
-        m = _JAVA_FUNC_RE.match(trimmed)
-        if m and m.group(1) not in _CONTROL_FLOW_KEYWORDS and not trimmed.endswith(";"):
-            return {"name": m.group(1), "kind": "function", "parent": parent, "isContainer": False, "scopeOnly": False, "singleStmt": False}
-    return None
-
-
-def _extract_symbol_spans(rel_path: str, text: str) -> List[dict]:
-    norm = LINE_BREAKS_RE.sub("\n", text)
-    lines = norm.split("\n")
-    ext = Path(rel_path).suffix.lower()
-    if ext == ".py":
-        return _extract_python_symbol_spans(lines)
-
-    scanned = _scan_brace_code_lines(lines, hash_comments=ext in {".sh", ".bash"})
-    symbols: List[dict] = []
-    scope_stack: List[dict] = []
-    pending: Optional[dict] = None
-
-    for idx, info in enumerate(scanned):
-        ln = idx + 1
-        code = info["code"]
-        trimmed = code.strip()
-        d_before = info["depthBefore"]
-        d_after = info["depthAfter"]
-
-        while scope_stack and d_after <= scope_stack[-1]["closeDepth"]:
-            top = scope_stack.pop()
-            top["entry"]["end"] = ln
-
-        if pending is not None:
-            p_entry = pending["entry"]
-            p_base = pending["baseDepth"]
-            if pending["singleStmt"] and ";" in code and "{" not in code:
-                p_entry["end"] = ln
-                pending = None
-                continue
-            if "{" in code:
-                if d_after <= p_base:
-                    p_entry["end"] = ln
-                else:
-                    scope_stack.append({
-                        "name": p_entry["name"],
-                        "kind": p_entry["kind"],
-                        "isContainer": pending["isContainer"],
-                        "closeDepth": p_base,
-                        "bodyDepth": p_base + 1,
-                        "entry": p_entry,
-                    })
-                pending = None
-                continue
-            if ln - p_entry["start"] > 12:
-                pending = None
-
-        decl = _match_brace_decl(ext, trimmed, d_before, scope_stack)
-        if decl is None:
-            continue
-        entry = {
-            "name": decl["name"],
-            "kind": decl["kind"],
-            "parent": decl["parent"],
-            "start": ln,
-            "end": ln,
-            "scopeOnly": decl["scopeOnly"],
-        }
-        if not decl["scopeOnly"]:
-            symbols.append(entry)
-        if decl["singleStmt"] and ";" in code and "{" not in code:
-            entry["end"] = ln
-        elif "{" in code:
-            if d_after <= d_before:
-                entry["end"] = ln
-            else:
-                scope_stack.append({
-                    "name": decl["name"],
-                    "kind": decl["kind"],
-                    "isContainer": decl["isContainer"],
-                    "closeDepth": d_before,
-                    "bodyDepth": d_before + 1,
-                    "entry": entry,
-                })
-        else:
-            pending = {
-                "entry": entry,
-                "baseDepth": d_before,
-                "isContainer": decl["isContainer"],
-                "singleStmt": decl["singleStmt"],
-            }
-
-    eof_ln = len(lines)
-    while scope_stack:
-        top = scope_stack.pop()
-        top["entry"]["end"] = max(top["entry"]["start"], eof_ln)
-    return symbols
-
-
-def resolve_symbol_hash(rel_path: str, text: str, symbol_query: str, length: int = 12) -> Tuple[str, Tuple[int, int]]:
-    """Resolve a single symbol span and return (sha256_prefix, (start_line, end_line))."""
-    target = symbol_query.strip()
-    if not target:
-        raise ValueError(f"Empty code_ref symbol for {rel_path}")
-    spans = _extract_symbol_spans(rel_path, text)
-    if "." in target:
-        parent_name, member_name = target.rsplit(".", 1)
-        matches = [s for s in spans if s["name"] == member_name and s["parent"] == parent_name]
-    else:
-        matches = [s for s in spans if s["name"] == target]
-    if not matches:
-        raise LookupError(f"code_ref symbol not found: {rel_path}#{target}")
-    if len(matches) > 1:
-        raise ValueError(f"ambiguous code_ref symbol {rel_path}#{target} ({len(matches)} matches; qualify as Parent.symbol)")
-    sym = matches[0]
-    norm_lines = LINE_BREAKS_RE.sub("\n", text).split("\n")
-    slice_text = "\n".join(norm_lines[sym["start"] - 1 : sym["end"]])
-    return sha256_text_prefix(slice_text, length), (sym["start"], sym["end"])
+DEFERRED_MESSAGE = "deferred to `pk-mcp drift`; NOT verified by this checker"
 
 
 def _resolve_verified_local_path(root: Path, rel_path: str) -> Path:
@@ -702,6 +348,7 @@ def refresh_file(root: Path, rel_md: str) -> dict:
         return {"refreshed": False, "path": rel_md, "reason": "code_refs is explicitly empty ([])"}
 
     updated = []
+    skipped_symbol_pins = []
     for item in refs:
         if not isinstance(item, dict) or not isinstance(item.get("path"), str) or not item["path"].strip():
             raise ValueError(f"Invalid code_ref entry in {rel_md}; refusing without modification")
@@ -712,12 +359,8 @@ def refresh_file(root: Path, rel_md: str) -> dict:
             sym = item["symbol"]
             if not isinstance(sym, str) or not sym.strip():
                 raise ValueError(f"Invalid symbol in code_ref entry for {item['path']} in {rel_md}")
-            try:
-                sym_hash, _span = resolve_symbol_hash(item["path"], read_record_text(target), sym, 12)
-                entry["verified_hash"] = sym_hash
-            except LookupError:
-                # Preserve legacy whole-file code_refs that carried extra author metadata keys like "symbol".
-                entry["verified_hash"] = sha256_prefix(target)
+            # The entry is kept byte for byte: only a parser can compute this hash.
+            skipped_symbol_pins.append({"path": item["path"], "symbol": sym, "reason": SYMBOL_PIN_MESSAGE})
         else:
             entry["verified_hash"] = sha256_prefix(target)
         updated.append(entry)
@@ -731,13 +374,15 @@ def refresh_file(root: Path, rel_md: str) -> dict:
     new_text = bom + "\n".join(parts) + "\n" + suffix
     if had_crlf:
         new_text = new_text.replace("\n", "\r\n")
+    skipped = {"skippedSymbolPins": skipped_symbol_pins} if skipped_symbol_pins else {}
     if new_text == text:
-        return {"refreshed": False, "path": rel_md, "reason": "hashes already current", "code_refs": updated}
+        reason = "symbol pins not refreshed; whole-file hashes already current" if skipped else "hashes already current"
+        return {"refreshed": False, "path": rel_md, "reason": reason, "code_refs": updated, **skipped}
     # Write through a sibling temp file so an interrupted run cannot leave a half-written record.
     tmp_path = md_path.with_name(md_path.name + ".refresh-tmp")
     tmp_path.write_bytes(new_text.encode("utf-8"))
     os.replace(tmp_path, md_path)
-    return {"refreshed": True, "path": rel_md, "code_refs": updated}
+    return {"refreshed": True, "path": rel_md, "code_refs": updated, **skipped}
 
 
 def _iter_candidate_records(root: Path) -> list[str]:
@@ -826,8 +471,9 @@ def _parse_evidence(text: str):
     return []
 
 
-def check_drift(root: Path, explain: bool = False) -> dict:
+def check_drift(root: Path, explain: bool = False, defer_symbol_pins: bool = False) -> dict:
     checked = 0
+    deferred = []
     stale = []
     missing = []
     invalid_paths = []
@@ -971,65 +617,62 @@ def check_drift(root: Path, explain: bool = False) -> dict:
                     })
                 continue
 
-            span = None
-            if sym_name is not None:
-                try:
-                    code_text = read_record_text(code_path)
-                    actual, span = resolve_symbol_hash(rel_code, code_text, sym_name, req_len)
-                except LookupError as exc:
-                    reason = str(exc)
-                    stale.append({
+            if sym_name is not None and defer_symbol_pins:
+                # Everything that needs no parser is still enforced: file, path, symbol name, hash format.
+                rec_proposed.append(dict(item))
+                if expected_valid:
+                    checked -= 1  # counted above, but this checker verifies nothing about it
+                    status, detail = "deferred", DEFERRED_MESSAGE
+                    deferred.append({"record": rel_md, "path": rel_code, "symbol": sym_name,
+                                     "verified_hash": expected, "reason": detail})
+                else:
+                    status, detail = "short_hash", f"Short or missing verified_hash for {rel_code}#{sym_name}; require >= 8 hex chars."
+                    stale.append({"record": rel_md, "path": rel_code, "symbol": sym_name,
+                                  "verified_hash": expected if isinstance(expected, str) and expected else None,
+                                  "actual_hash": None, "reason": detail})
+                if explain:
+                    explanations.append({
                         "record": rel_md,
                         "path": rel_code,
                         "symbol": sym_name,
-                        "verified_hash": expected if isinstance(expected, str) and expected else None,
+                        "status": status,
+                        "verified_hash": expected if isinstance(expected, str) else None,
                         "actual_hash": None,
-                        "reason": reason,
+                        "detail": detail,
                     })
-                    rec_changes.append({
+                continue
+
+            if sym_name is not None:
+                reason = f"{rel_code}#{sym_name}: {SYMBOL_PIN_MESSAGE}"
+                invalid_paths.append({"record": rel_md, "path": rel_code, "symbol": sym_name, "reason": reason})
+                rec_proposed.append(dict(item))
+                rec_changes.append({
+                    "path": rel_code,
+                    "symbol": sym_name,
+                    "status": "unverifiable_symbol",
+                    "currentHash": expected if isinstance(expected, str) else None,
+                    "proposedHash": None,
+                    "canAutoPropose": False,
+                    "reason": reason,
+                })
+                if explain:
+                    explanations.append({
+                        "record": rel_md,
                         "path": rel_code,
                         "symbol": sym_name,
-                        "status": "missing_symbol",
-                        "currentHash": expected if isinstance(expected, str) else None,
-                        "proposedHash": None,
-                        "canAutoPropose": False,
-                        "reason": reason,
+                        "status": "unverifiable_symbol",
+                        "verified_hash": expected if isinstance(expected, str) else None,
+                        "actual_hash": None,
+                        "detail": reason,
                     })
-                    if explain:
-                        explanations.append({
-                            "record": rel_md,
-                            "path": rel_code,
-                            "symbol": sym_name,
-                            "status": "missing_symbol",
-                            "verified_hash": expected if isinstance(expected, str) else None,
-                            "actual_hash": None,
-                            "detail": reason,
-                        })
-                    continue
-                except (ValueError, UnicodeDecodeError) as exc:
-                    reason = str(exc)
-                    invalid_paths.append({"record": rel_md, "path": rel_code, **({"symbol": sym_name} if sym_name else {}), "reason": reason})
-                    if explain:
-                        explanations.append({
-                            "record": rel_md,
-                            "path": rel_code,
-                            "symbol": sym_name,
-                            "status": "ambiguous_symbol",
-                            "verified_hash": expected if isinstance(expected, str) else None,
-                            "actual_hash": None,
-                            "detail": reason,
-                        })
-                    continue
-            else:
-                actual = sha256_prefix(code_path, req_len)
+                continue
 
-            target_label = f"{rel_code}#{sym_name} (lines {span[0]}-{span[1]})" if sym_name and span else rel_code
+            actual = sha256_prefix(code_path, req_len)
             actual_short = actual[:12]
             if not expected_valid:
                 stale.append({
                     "record": rel_md,
                     "path": rel_code,
-                    **({"symbol": sym_name} if sym_name else {}),
                     "verified_hash": expected if isinstance(expected, str) and expected else None,
                     "actual_hash": actual_short,
                 })
@@ -1038,24 +681,20 @@ def check_drift(root: Path, explain: bool = False) -> dict:
                 rec_proposed.append(new_entry)
                 rec_changes.append({
                     "path": rel_code,
-                    **({"symbol": sym_name} if sym_name else {}),
                     "status": "short_hash",
                     "currentHash": expected if isinstance(expected, str) else None,
                     "proposedHash": actual_short,
                     "canAutoPropose": True,
-                    **({"startLine": span[0], "endLine": span[1]} if span else {}),
-                    "reason": f"Short or missing verified_hash for {target_label}; require >= 8 hex chars.",
+                    "reason": f"Short or missing verified_hash for {rel_code}; require >= 8 hex chars.",
                 })
                 if explain:
                     explanations.append({
                         "record": rel_md,
                         "path": rel_code,
-                        **({"symbol": sym_name} if sym_name else {}),
-                        **({"startLine": span[0], "endLine": span[1]} if span else {}),
                         "status": "short_hash",
                         "verified_hash": expected if isinstance(expected, str) and expected else None,
                         "actual_hash": actual_short,
-                        "detail": f"Short/missing hash on {target_label}: actual={actual_short}.",
+                        "detail": f"Short/missing hash on {rel_code}: actual={actual_short}.",
                     })
                 continue
 
@@ -1063,7 +702,6 @@ def check_drift(root: Path, explain: bool = False) -> dict:
                 stale.append({
                     "record": rel_md,
                     "path": rel_code,
-                    **({"symbol": sym_name} if sym_name else {}),
                     "verified_hash": expected,
                     "actual_hash": actual_short,
                 })
@@ -1072,24 +710,20 @@ def check_drift(root: Path, explain: bool = False) -> dict:
                 rec_proposed.append(new_entry)
                 rec_changes.append({
                     "path": rel_code,
-                    **({"symbol": sym_name} if sym_name else {}),
                     "status": "stale_hash",
                     "currentHash": expected,
                     "proposedHash": actual_short,
                     "canAutoPropose": True,
-                    **({"startLine": span[0], "endLine": span[1]} if span else {}),
-                    "reason": f"Hash mismatch on {target_label}: record pins {expected}, live content hashes to {actual_short}. Review prose before refreshing.",
+                    "reason": f"Hash mismatch on {rel_code}: record pins {expected}, live content hashes to {actual_short}. Review prose before refreshing.",
                 })
                 if explain:
                     explanations.append({
                         "record": rel_md,
                         "path": rel_code,
-                        **({"symbol": sym_name} if sym_name else {}),
-                        **({"startLine": span[0], "endLine": span[1]} if span else {}),
                         "status": "stale_hash",
                         "verified_hash": expected,
                         "actual_hash": actual_short,
-                        "detail": f"Hash mismatch on {target_label}: pinned {expected} != actual {actual_short}. Inspect diff and update record prose before refreshing.",
+                        "detail": f"Hash mismatch on {rel_code}: pinned {expected} != actual {actual_short}. Inspect diff and update record prose before refreshing.",
                     })
             else:
                 new_entry = dict(item)
@@ -1098,12 +732,10 @@ def check_drift(root: Path, explain: bool = False) -> dict:
                     explanations.append({
                         "record": rel_md,
                         "path": rel_code,
-                        **({"symbol": sym_name} if sym_name else {}),
-                        **({"startLine": span[0], "endLine": span[1]} if span else {}),
                         "status": "verified",
                         "verified_hash": expected,
                         "actual_hash": actual_short,
-                        "detail": f"Verified {target_label} ({actual_short}).",
+                        "detail": f"Verified {rel_code} ({actual_short}).",
                     })
 
         if rec_changes:
@@ -1121,6 +753,8 @@ def check_drift(root: Path, explain: bool = False) -> dict:
         "missing": missing,
         "invalidPaths": invalid_paths,
     }
+    if defer_symbol_pins:
+        report["deferred"] = deferred
     if explain:
         report["explanations"] = explanations
     report["_proposalRecords"] = proposal_records
@@ -1140,13 +774,13 @@ def write_proposal_file(root: Path, proposal_path_str: str, proposal_records: Li
         rel_out = out_path.resolve().relative_to(real_root).as_posix()
     except ValueError:
         rel_out = None
-    if rel_out is not None and (
-        rel_out == "PROJECT.md"
-        or rel_out.startswith("docs/project/")
-        or rel_out == ".git"
-        or rel_out.startswith(".git/")
+    # Compared case-insensitively: on macOS and Windows, "project.md" is PROJECT.md.
+    low = rel_out.lower() if rel_out is not None else None
+    if low is not None and (
+        low in {".", "project.md", "knowledge-project.json", "docs/project", ".git"}
+        or low.startswith(("docs/project/", ".git/"))
     ):
-        raise ValueError(f"Proposal must not overwrite canonical records or .git: {proposal_path_str}")
+        raise ValueError(f"Proposal must not overwrite canonical records, catalog, or .git: {proposal_path_str}")
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
@@ -1169,22 +803,31 @@ def main() -> None:
     parser.add_argument("--explain", action="store_true", help="Include detailed per-reference hash verification explanations")
     parser.add_argument("--propose", default=None, help="Write a non-destructive refresh proposal JSON to this file only")
     parser.add_argument("--refresh", default=None, help="Relative path to record markdown file to refresh")
+    parser.add_argument("--defer-symbol-pins", action="store_true",
+                        help="List symbol pins as deferred (not verified) instead of failing; run `pk-mcp drift --strict` too")
     args = parser.parse_args()
 
     root = Path(args.root).resolve()
     if args.refresh and args.propose:
         print(json.dumps({"error": "--refresh and --propose cannot be used together"}, indent=2), file=sys.stderr)
         sys.exit(1)
+    if args.refresh and args.defer_symbol_pins:
+        print(json.dumps({"error": "--defer-symbol-pins applies to checking and cannot be used with --refresh"}, indent=2), file=sys.stderr)
+        sys.exit(1)
     if args.refresh:
         try:
-            print(json.dumps(refresh_file(root, args.refresh), indent=2))
+            result = refresh_file(root, args.refresh)
+            print(json.dumps(result, indent=2))
+            if result.get("skippedSymbolPins"):
+                # A script must not read this as "every pin in the record is current".
+                sys.exit(1)
         except (ValueError, LookupError, OSError) as exc:
             print(json.dumps({"refreshed": False, "error": str(exc)}, indent=2), file=sys.stderr)
             sys.exit(1)
         return
 
     try:
-        report = check_drift(root, explain=args.explain)
+        report = check_drift(root, explain=args.explain, defer_symbol_pins=args.defer_symbol_pins)
     except NotADirectoryError as exc:
         # A wrong --root must never look like a clean project.
         print(json.dumps({"schema": "record-drift/v1", "valid": False, "error": str(exc)}, indent=2), file=sys.stderr)
@@ -1200,6 +843,9 @@ def main() -> None:
         report["applied"] = False
         report["modifiedRecords"] = []
     print(json.dumps(report, indent=2))
+    if report.get("deferred"):
+        print(f"warning: {len(report['deferred'])} symbol pin(s) deferred and NOT verified by this run; "
+              "they are only checked if `pk-mcp drift --strict` also runs", file=sys.stderr)
     if args.strict and not report["valid"]:
         sys.exit(1)
 

@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
-import { createRequire } from "node:module";
 import { extname } from "node:path";
 import ts from "typescript";
-import Parser from "web-tree-sitter";
+import type Parser from "web-tree-sitter";
+import { GrammarFailure, GrammarSwitchedOff, parseForIndex } from "./treesitter.js";
 
 export interface SymbolEntry {
   symbol: string;
@@ -40,6 +40,12 @@ export interface RepoSearchIndex {
 
 export const MAX_CODE_FILE_BYTES = 1024 * 1024;
 export const MAX_CODE_LINE_BYTES = 16 * 1024;
+
+/** Constructs known to make the bundled Bash grammar throw: a heredoc or a `case` statement. */
+const BASH_GRAMMAR_CRASHERS = /(?<!<)<<(?!<)|\bcase\b/;
+
+/** Files a grammar failed on, so an unchanged file is not parsed (and does not crash it) again. */
+const failedParses = new Map<string, { mtimeMs: number; ctimeMs: number; size: number; reason: string }>();
 
 const codeContentValidationCache = new Map<string, { mtimeMs: number; ctimeMs: number; size: number; error?: string }>();
 
@@ -166,9 +172,6 @@ const BUILTINS = new Set([
 ]);
 
 const cache = new Map<string, FileAstCache>();
-const require = createRequire(import.meta.url);
-let parserReady: Promise<void> | undefined;
-const langCache = new Map<string, Promise<Parser.Language>>();
 
 interface TreeSitterSpec {
   wasm: string;
@@ -436,18 +439,6 @@ function extractTsSymbols(filePath: string, text: string): SymbolEntry[] {
   return symbols.sort((a, b) => a.start - b.start || a.symbol.localeCompare(b.symbol));
 }
 
-async function getTreeSitterLanguage(wasmFile: string): Promise<Parser.Language> {
-  if (!parserReady) parserReady = Parser.init();
-  await parserReady;
-  let pending = langCache.get(wasmFile);
-  if (!pending) {
-    const wasmPath = require.resolve(`tree-sitter-wasms/out/${wasmFile}`);
-    pending = Parser.Language.load(wasmPath);
-    langCache.set(wasmFile, pending);
-  }
-  return pending;
-}
-
 const CALL_STOPWORDS = new Set([
   "if", "elif", "else", "for", "while", "switch", "case", "return", "sizeof",
   "typeof", "await", "throw", "try", "except", "assert", "yield", "print",
@@ -476,10 +467,10 @@ function extractCallsFromText(text: string, selfSymbol: string): string[] {
 async function extractTreeSitterSymbols(ext: string, text: string): Promise<SymbolEntry[]> {
   const spec = TS_LANG_SPECS[ext];
   if (!spec) return [];
-  const lang = await getTreeSitterLanguage(spec.wasm);
-  const parser = new Parser();
-  parser.setLanguage(lang);
-  const tree = parser.parse(text);
+  return parseForIndex(spec.wasm, text, (tree, lang) => collectTreeSitterSymbols(ext, spec, tree, lang));
+}
+
+function collectTreeSitterSymbols(ext: string, spec: TreeSitterSpec, tree: Parser.Tree, lang: Parser.Language): SymbolEntry[] {
   const query = lang.query(spec.query);
   const matches = query.matches(tree.rootNode);
   const symbols: SymbolEntry[] = [];
@@ -536,8 +527,6 @@ async function extractTreeSitterSymbols(ext: string, text: string): Promise<Symb
     if (enclosing) sym.parent = enclosing.symbol;
   }
   query.delete();
-  tree.delete();
-  parser.delete();
   return symbols.sort((a, b) => a.start - b.start || a.symbol.localeCompare(b.symbol));
 }
 
@@ -674,6 +663,10 @@ export async function getFileAst(absPath: string, relPath: string): Promise<File
   ) {
     return existing;
   }
+  const failed = failedParses.get(absPath);
+  if (failed && failed.mtimeMs === st.mtimeMs && failed.ctimeMs === st.ctimeMs && failed.size === st.size) {
+    throw new GrammarFailure(failed.reason);
+  }
   const raw = readFileSync(absPath);
   checkCodeContentLimits(raw, relPath);
   const text = raw.toString("utf8");
@@ -688,15 +681,24 @@ export async function getFileAst(absPath: string, relPath: string): Promise<File
   let symbols: SymbolEntry[] = [];
   if ([".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"].includes(ext)) {
     symbols = extractTsSymbols(relPath, text);
+  } else if ((ext === ".sh" || ext === ".bash") && BASH_GRAMMAR_CRASHERS.test(text)) {
+    // Not worth a crash and a fresh runtime: go straight to the second extractor, and keep the
+    // grammar's failure budget for causes that are not known in advance.
+    symbols = extractShellFallbackSymbols(text);
   } else if (TS_LANG_SPECS[ext]) {
     try {
       symbols = await extractTreeSitterSymbols(ext, text);
       if (ext === ".sh" || ext === ".bash") enrichShellSiblingCalls(text, symbols);
     } catch (err) {
       if (ext === ".sh" || ext === ".bash") {
+        // Shell has a second extractor, so a grammar failure costs precision, not the file.
         symbols = extractShellFallbackSymbols(text);
       } else {
-        throw err;
+        const reason = err instanceof GrammarSwitchedOff
+          ? `Grammar switched off after repeated failures, catalogued file skipped: ${relPath}`
+          : `Grammar failed on catalogued file: ${relPath}`;
+        failedParses.set(absPath, { mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, size: st.size, reason });
+        throw new GrammarFailure(reason);
       }
     }
   }
@@ -846,7 +848,7 @@ async function ensureRepoIndex(
       const msg = err instanceof Error ? err.message : "";
       idx.skippedFiles.set(
         rel,
-        /^(?:File exceeds (?:1 MiB|256 KiB) limit|Line exceeds 16 KiB limit|Binary file not supported): /.test(msg)
+        err instanceof GrammarFailure || /^(?:File exceeds (?:1 MiB|256 KiB) limit|Line exceeds 16 KiB limit|Binary file not supported): /.test(msg)
           ? msg
           : `Unparseable or unreadable catalogued file: ${rel}`,
       );

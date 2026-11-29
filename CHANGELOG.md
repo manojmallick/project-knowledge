@@ -24,6 +24,18 @@ Hardening after an independent review of `50bea9e`. Behaviour changes are marked
 - **Server instructions** now recommend `dedup=true` only while earlier results are still in context.
 - **`omitted`** lists at most 6 entries plus `more_omitted:N`.
 
+### Symbol pins
+- **Changed:** only `pk-mcp drift` verifies `code_refs` symbol pins. `tools/check_record_drift.py` fails closed on them, and `--refresh` no longer writes a hash for one.
+- **Added:** `tools/check_record_drift.py --defer-symbol-pins` (off by default) lists symbol pins as deferred and unverified.
+- **Fixed:** `--propose` could overwrite `PROJECT.md` when spelled in another case (both checkers), and `knowledge-project.json` (Python).
+- **Fixed:** symbol ranges now come from real parsers, replacing a line scanner in both checkers that could end a symbol early (regex literals, Rust lifetimes, multi-line signatures, decorators), so edits inside a pinned symbol went unreported.
+- **Changed:** Bash symbol pins, files with syntax errors and non-UTF-8 files fail closed.
+- The shared corpus has 211 cases; `expectValidPython` records where the Python verdict differs.
+
+### Server hang (present since 0.1.0)
+- **Fixed:** indexing roughly 60 to 90 shell scripts containing heredocs or `case` froze the server. The bundled Bash grammar throws from inside WASM and the damaged runtime was reused. A runtime that throws is now discarded, a grammar is switched off after 20 failures, and such shell scripts go straight to the line-based extractor.
+- **Changed:** a file whose grammar fails is listed under `skippedFiles` and not retried until it changes (shell files are still indexed by the line-based extractor).
+
 ### Corrected documentation
 - The 0.1.1 entry below says `sync_catalog.py` skips files over `256 KiB`; the limit for code files is `1 MiB`.
 

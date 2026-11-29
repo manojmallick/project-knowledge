@@ -1,3 +1,4 @@
+import hashlib
 import io
 import json
 import os
@@ -280,7 +281,7 @@ class TestHardening(unittest.TestCase):
             with self.subTest(case=case["name"]), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 _materialise_conformance_case(doc, case, root)
-                self.assertEqual(check_drift(root)["valid"], case["expectValid"], case["name"])
+                self.assertEqual(check_drift(root)["valid"], case.get("expectValidPython", case["expectValid"]), case["name"])
 
     def test_drift_missing_root_is_an_error_not_a_clean_project(self):
         script = str(ROOT / "tools/check_record_drift.py")
@@ -406,6 +407,127 @@ class TestHardening(unittest.TestCase):
         # two different verdicts in the final section are ambiguous
         self.assertEqual(extract_verdict(head + "- **Verdict:** APPROVED\n- **Verdict:** REJECTED\n"), "UNKNOWN")
         self.assertEqual(extract_verdict("- **Verdict:** NOT APPROVED\n"), "UNKNOWN")
+
+
+class TestSymbolPinsExplainPropose(unittest.TestCase):
+    """The Python checker's side of symbol pins, plus --explain and --propose."""
+
+    SCRIPT = str(ROOT / "tools/check_record_drift.py")
+    CODE = "def total(x):\n    return x + 1\n"
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name).resolve()
+        (self.root / "src").mkdir()
+        (self.root / "docs/project/decisions").mkdir(parents=True)
+        (self.root / "src/a.py").write_text(self.CODE, encoding="utf-8")
+        (self.root / "PROJECT.md").write_text("# P\n", encoding="utf-8")
+        (self.root / "knowledge-project.json").write_text(json.dumps({"codeFiles": ["src/a.py"]}), encoding="utf-8")
+        self.record = self.root / "docs/project/decisions/D-0001-x.md"
+        self.file_pin = {"path": "src/a.py", "verified_hash": self.digest(self.CODE)}
+        self.symbol_pin = {"path": "src/a.py", "symbol": "total", "verified_hash": self.digest(self.CODE.rstrip("\n"))}
+
+    @staticmethod
+    def digest(text):
+        return hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
+
+    def pin(self, *refs):
+        self.record.write_text(f"---\ncode_refs: {json.dumps(list(refs))}\n---\n# D\n", encoding="utf-8")
+
+    def run_cli(self, *args):
+        return subprocess.run([sys.executable, self.SCRIPT, "--root", str(self.root), *args], capture_output=True, text=True)
+
+    def test_symbol_pin_fails_closed_by_default(self):
+        self.pin(self.symbol_pin)
+        report = check_drift(self.root)
+        self.assertFalse(report["valid"])
+        self.assertNotIn("deferred", report)
+        self.assertIn("pk-mcp drift", report["invalidPaths"][0]["reason"])
+        self.assertEqual(self.run_cli("--strict").returncode, 1)
+
+    def test_deferred_symbol_pin_is_listed_and_never_counted_as_checked(self):
+        wrong = dict(self.symbol_pin, verified_hash="000000000000")
+        for ref in (self.symbol_pin, wrong):  # Python cannot tell these apart, and must not claim to
+            self.pin(self.file_pin, ref)
+            report = check_drift(self.root, explain=True, defer_symbol_pins=True)
+            self.assertTrue(report["valid"])
+            self.assertEqual(report["checked"], 1, "only the whole-file pin was verified")
+            self.assertEqual([(d["path"], d["symbol"]) for d in report["deferred"]], [("src/a.py", "total")])
+            self.assertEqual([e["status"] for e in report["explanations"]], ["verified", "deferred"])
+            self.assertIsNone(report["explanations"][1]["actual_hash"])
+
+    def test_defer_still_fails_everything_python_can_check(self):
+        broken = {
+            "stale whole-file pin": [dict(self.file_pin, verified_hash="000000000000"), self.symbol_pin],
+            "short symbol hash": [dict(self.symbol_pin, verified_hash="abc")],
+            "no symbol hash": [{"path": "src/a.py", "symbol": "total"}],
+            "empty symbol": [dict(self.symbol_pin, symbol=" ")],
+            "missing file": [dict(self.symbol_pin, path="src/gone.py")],
+            "path escape": [dict(self.symbol_pin, path="../a.py")],
+        }
+        for name, refs in broken.items():
+            with self.subTest(name):
+                self.pin(*refs)
+                self.assertFalse(check_drift(self.root, defer_symbol_pins=True)["valid"])
+
+    def test_defer_command_line(self):
+        self.pin(self.symbol_pin)
+        res = self.run_cli("--strict", "--defer-symbol-pins")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(len(json.loads(res.stdout)["deferred"]), 1)
+        self.assertIn("NOT verified", res.stderr)
+        self.assertIn("pk-mcp drift", res.stderr)
+        before = self.record.read_bytes()
+        refused = self.run_cli("--defer-symbol-pins", "--refresh", "docs/project/decisions/D-0001-x.md")
+        self.assertEqual(refused.returncode, 1)
+        self.assertEqual(self.record.read_bytes(), before)
+
+    def test_defer_changes_no_whole_file_verdict_and_whole_file_cases_have_one_verdict(self):
+        doc = json.loads((ROOT / "tools/drift-conformance.json").read_text(encoding="utf-8"))
+        whole_file = 0
+        for case in doc["cases"]:
+            records = [text for rel, text in case.get("files", {}).items() if rel.lower().endswith(".md")]
+            if any("symbol" in text for text in records):
+                continue
+            whole_file += 1
+            with self.subTest(case=case["name"]), tempfile.TemporaryDirectory() as tmp:
+                # One expectation for both checkers: no Python-specific override is allowed here.
+                self.assertNotIn("expectValidPython", case)
+                _materialise_conformance_case(doc, case, Path(tmp))
+                self.assertEqual(check_drift(Path(tmp), defer_symbol_pins=True)["valid"], case["expectValid"])
+        self.assertGreaterEqual(whole_file, 76)
+
+    def test_explain_reports_each_ref(self):
+        self.pin(self.file_pin, dict(self.file_pin, path="src/gone.py"), dict(self.file_pin, verified_hash="000000000000"))
+        report = json.loads(self.run_cli("--explain").stdout)
+        self.assertEqual([e["status"] for e in report["explanations"]], ["verified", "missing_file", "stale_hash"])
+        self.assertNotIn("explanations", json.loads(self.run_cli().stdout))
+
+    def test_propose_writes_a_proposal_and_leaves_records_alone(self):
+        self.pin(dict(self.file_pin, verified_hash="000000000000"))
+        before = self.record.read_bytes()
+        res = self.run_cli("--propose", "proposal.json")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.record.read_bytes(), before)
+        proposal = json.loads((self.root / "proposal.json").read_text(encoding="utf-8"))
+        self.assertEqual((proposal["schema"], proposal["applied"], proposal["requiresHumanReview"]),
+                         ("record-drift-proposal/v1", False, True))
+        change = proposal["staleRecords"][0]["changes"][0]
+        self.assertEqual((change["status"], change["proposedHash"]), ("stale_hash", self.file_pin["verified_hash"]))
+
+    def test_propose_refuses_to_overwrite_records_catalog_and_git(self):
+        self.pin(dict(self.file_pin, verified_hash="000000000000"))
+        (self.root / ".git").mkdir()
+        (self.root / "link.json").symlink_to(self.root / "PROJECT.md")
+        protected = [self.root / "PROJECT.md", self.root / "knowledge-project.json", self.record]
+        before = [f.read_bytes() for f in protected]
+        for target in ("PROJECT.md", "project.md", "knowledge-project.json", "Knowledge-Project.json",
+                       "docs/project/decisions/D-0001-x.md", "Docs/Project/new.json", ".git/config", ".GIT/config", "link.json"):
+            with self.subTest(target):
+                res = self.run_cli("--propose", target)
+                self.assertEqual(res.returncode, 1, f"{target}: {res.stdout[:200]}")
+                self.assertEqual([f.read_bytes() for f in protected], before)
 
 
 if __name__ == "__main__":

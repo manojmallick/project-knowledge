@@ -1,0 +1,170 @@
+[
+  {
+    "repo": "ky",
+    "id": "KY-CORE",
+    "kind": "set1",
+    "status": "full",
+    "outTok": 48632
+  },
+  {
+    "repo": "ky",
+    "id": "KY-RETRY",
+    "kind": "set1",
+    "status": "full",
+    "outTok": 48632
+  },
+  {
+    "repo": "hono",
+    "id": "HONO-ROUTER",
+    "kind": "set1",
+    "status": "full",
+    "outTok": 203471
+  },
+  {
+    "repo": "hono",
+    "id": "HONO-CONTEXT",
+    "kind": "set1",
+    "status": "full",
+    "outTok": 203471
+  },
+  {
+    "repo": "hono",
+    "id": "HONO-JSX",
+    "kind": "set1",
+    "status": "full",
+    "outTok": 203471
+  },
+  {
+    "repo": "hono",
+    "id": "HONO-JWT",
+    "kind": "set1",
+    "status": "full",
+    "outTok": 203471
+  },
+  {
+    "repo": "flask",
+    "id": "FLASK-APP",
+    "kind": "set1",
+    "status": "full",
+    "outTok": 87587
+  },
+  {
+    "repo": "flask",
+    "id": "FLASK-BLUEPRINT",
+    "kind": "set1",
+    "status": "full",
+    "outTok": 87587
+  },
+  {
+    "repo": "flask",
+    "id": "FLASK-JSON",
+    "kind": "set1",
+    "status": "full",
+    "outTok": 87587
+  },
+  {
+    "repo": "flask",
+    "id": "FLASK-CTX",
+    "kind": "set1",
+    "status": "full",
+    "outTok": 87587
+  },
+  {
+    "repo": "fastapi",
+    "id": "FASTAPI-APP",
+    "kind": "set1",
+    "status": "full",
+    "outTok": 219599
+  },
+  {
+    "repo": "fastapi",
+    "id": "FASTAPI-ROUTER",
+    "kind": "set1",
+    "status": "full",
+    "outTok": 219599
+  },
+  {
+    "repo": "fastapi",
+    "id": "FASTAPI-DEPENDS",
+    "kind": "set1",
+    "status": "full",
+    "outTok": 219599
+  },
+  {
+    "repo": "gin",
+    "id": "GIN-ENGINE",
+    "kind": "set1",
+    "status": "full",
+    "outTok": 58368
+  },
+  {
+    "repo": "gin",
+    "id": "GIN-CONTEXT",
+    "kind": "set1",
+    "status": "full",
+    "outTok": 58368
+  },
+  {
+    "repo": "gin",
+    "id": "GIN-ROUTER",
+    "kind": "set1",
+    "status": "full",
+    "outTok": 58368
+  },
+  {
+    "repo": "gin",
+    "id": "GIN-RECOVERY",
+    "kind": "set1",
+    "status": "full",
+    "outTok": 58368
+  },
+  {
+    "repo": "ripgrep",
+    "id": "RG-SEARCHER",
+    "kind": "set1",
+    "status": "full",
+    "outTok": 444047
+  },
+  {
+    "repo": "ripgrep",
+    "id": "RG-PRINTER",
+    "kind": "set1",
+    "status": "full",
+    "outTok": 444047
+  },
+  {
+    "repo": "ripgrep",
+    "id": "RG-REGEX",
+    "kind": "set1",
+    "status": "full",
+    "outTok": 444047
+  },
+  {
+    "repo": "ripgrep",
+    "id": "RG-WALK",
+    "kind": "set1",
+    "status": "full",
+    "outTok": 444047
+  },
+  {
+    "repo": "tanstack-query",
+    "id": "TQ-CLIENT",
+    "kind": "set1",
+    "status": "full",
+    "outTok": 470673
+  },
+  {
+    "repo": "tanstack-query",
+    "id": "TQ-OBSERVER",
+    "kind": "set1",
+    "status": "full",
+    "outTok": 470673
+  },
+  {
+    "repo": "tanstack-query",
+    "id": "TQ-CACHE",
+    "kind": "set1",
+    "status": "full",
+    "outTok": 470673
+  }
+]

@@ -1,6 +1,6 @@
 {
  "schema": "drift-conformance/v1",
- "description": "Shared verdict fixtures for the two drift checkers (packages/mcp-server/src/records.ts and tools/check_record_drift.py). Every case is materialised in an empty directory together with src/a.py (codeFile), a default PROJECT.md and a default knowledge-project.json unless the case supplies its own. Both checkers must return expectValid. Add a case here before changing either parser.",
+ "description": "Shared verdict fixtures for the two drift checkers (packages/mcp-server/src/records.ts and tools/check_record_drift.py). Every case is materialised in an empty directory together with src/a.py (codeFile), a default PROJECT.md and a default knowledge-project.json unless the case supplies its own. Both checkers must return expectValid, except that the Python checker has no parser and must return expectValidPython (always false) where a case has a symbol pin that only pk-mcp drift can verify. Add a case here before changing either parser.",
  "codeFile": {
   "path": "src/a.py",
   "content": "def a():\n    return 1\n"
@@ -594,7 +594,8 @@
    "files": {
     "src/m.py": "def alpha():\n    return 10\n\ndef beta():\n    return 20\n",
     "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/m.py\", \"symbol\": \"alpha\", \"verified_hash\": \"c31119ea66e0\"}]\n---\n\n# D\n"
-   }
+   },
+   "expectValidPython": false
   },
   {
    "name": "symbol pin survives unrelated sibling change (Python)",
@@ -602,7 +603,8 @@
    "files": {
     "src/m.py": "# added header comment\n\ndef alpha():\n    return 10\n\ndef beta():\n    return 999\n",
     "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/m.py\", \"symbol\": \"alpha\", \"verified_hash\": \"c31119ea66e0\"}]\n---\n\n# D\n"
-   }
+   },
+   "expectValidPython": false
   },
   {
    "name": "symbol pin detects change in pinned symbol body (Python)",
@@ -618,7 +620,8 @@
    "files": {
     "src/m.py": "def alpha():\r\n    return 10\r\n\r\ndef beta():\r\n    return 20\r\n",
     "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/m.py\", \"symbol\": \"alpha\", \"verified_hash\": \"c31119ea66e0\"}]\n---\n\n# D\n"
-   }
+   },
+   "expectValidPython": false
   },
   {
    "name": "symbol pin valid (TypeScript arrow function, block YAML)",
@@ -626,7 +629,8 @@
    "files": {
     "src/t.ts": "export const greet = (x: string) => {\n  return x;\n};\n\nexport function bye() {\n  return 0;\n}\n",
     "docs/project/decisions/D-0001-x.md": "---\ncode_refs:\n  - path: src/t.ts\n    symbol: greet\n    verified_hash: a842675d1003\n---\n\n# D\n"
-   }
+   },
+   "expectValidPython": false
   },
   {
    "name": "symbol pin valid with Parent.method (Python class method)",
@@ -634,7 +638,8 @@
    "files": {
     "src/c.py": "class Alpha:\n    def save(self):\n        return 1\n\nclass Beta:\n    def save(self):\n        return 2\n",
     "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/c.py\", \"symbol\": \"Beta.save\", \"verified_hash\": \"f6520703678b\"}]\n---\n\n# D\n"
-   }
+   },
+   "expectValidPython": false
   },
   {
    "name": "symbol pin fails closed on ambiguous bare method name",
@@ -664,7 +669,8 @@
    "files": {
     "src/m.py": "def alpha():\n    return 10\n",
     "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.py\", \"verified_hash\": \"0c2863d70c1f\"}, {\"path\": \"src/m.py\", \"symbol\": \"alpha\", \"verified_hash\": \"c31119ea66e0\"}]\n---\n\n# D\n"
-   }
+   },
+   "expectValidPython": false
   },
   {
    "name": "symbol pin valid (Go method Receiver.Method)",
@@ -672,7 +678,8 @@
    "files": {
     "src/s.go": "package main\n\ntype Engine struct{}\n\nfunc (e *Engine) Serve(path string) int {\n\treturn 200\n}\n",
     "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/s.go\", \"symbol\": \"Engine.Serve\", \"verified_hash\": \"7e17d336d98e\"}]\n---\n\n# D\n"
-   }
+   },
+   "expectValidPython": false
   },
   {
    "name": "symbol pin valid (Rust function)",
@@ -680,6 +687,1045 @@
    "files": {
     "src/r.rs": "pub fn score_entry(v: i32) -> i32 {\n    v + 1\n}\n",
     "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/r.rs\", \"symbol\": \"score_entry\", \"verified_hash\": \"b618d9faaf37\"}]\n---\n\n# D\n"
+   },
+   "expectValidPython": false
+  },
+  {
+   "name": "symbol pin [strings/comments] A1: string and comment braces (TS) -- full range verifies",
+   "expectValid": true,
+   "expectValidPython": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.ts\", \"symbol\": \"f\", \"verified_hash\": \"6cc772a9b8ce\"}]\n---\n\n# D\n",
+    "src/a.ts": "export function f() {\n  const s = \"}\";\n  // }\n  /* { */\n  return s;\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [strings/comments] A1: string and comment braces (TS) -- edit inside symbol is drift (line 5)",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.ts\", \"symbol\": \"f\", \"verified_hash\": \"6cc772a9b8ce\"}]\n---\n\n# D\n",
+    "src/a.ts": "export function f() {\n  const s = \"}\";\n  // }\n  /* { */\n  return s_x;\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [strings/comments] A2: regex literal containing } -- full range verifies",
+   "expectValid": true,
+   "expectValidPython": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.ts\", \"symbol\": \"esc\", \"verified_hash\": \"266ddf219e68\"}]\n---\n\n# D\n",
+    "src/a.ts": "export function esc(s: string) {\n  const t = s.replace(/}/g, \"\");\n  return t;\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [strings/comments] A2: regex literal containing } -- edit inside symbol is drift (line 3)",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.ts\", \"symbol\": \"esc\", \"verified_hash\": \"266ddf219e68\"}]\n---\n\n# D\n",
+    "src/a.ts": "export function esc(s: string) {\n  const t = s.replace(/}/g, \"\");\n  return t_x;\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [strings/comments] A3: regex literal containing a quote -- full range verifies",
+   "expectValid": true,
+   "expectValidPython": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.ts\", \"symbol\": \"q\", \"verified_hash\": \"8b3fbddb3320\"}]\n---\n\n# D\n",
+    "src/a.ts": "export function q(s: string) {\n  if (/'/.test(s)) {\n    return 1;\n  }\n  return 2;\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [strings/comments] A3: regex literal containing a quote -- edit inside symbol is drift (line 5)",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.ts\", \"symbol\": \"q\", \"verified_hash\": \"8b3fbddb3320\"}]\n---\n\n# D\n",
+    "src/a.ts": "export function q(s: string) {\n  if (/'/.test(s)) {\n    return 1;\n  }\n  return 9;\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [strings/comments] A4: def inside a triple-quoted string -- full range verifies",
+   "expectValid": true,
+   "expectValidPython": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.py\", \"symbol\": \"a\", \"verified_hash\": \"f0efb2afbe19\"}]\n---\n\n# D\n",
+    "src/a.py": "def a():\n    s = \"\"\"\ndef b():\n    }\n\"\"\"\n    return s\n"
+   }
+  },
+  {
+   "name": "symbol pin [strings/comments] A4: def inside a triple-quoted string -- edit inside symbol is drift (line 6)",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.py\", \"symbol\": \"a\", \"verified_hash\": \"f0efb2afbe19\"}]\n---\n\n# D\n",
+    "src/a.py": "def a():\n    s = \"\"\"\ndef b():\n    }\n\"\"\"\n    return s_x\n"
+   }
+  },
+  {
+   "name": "symbol pin [strings/comments] A5: Go raw string ending in backslash -- full range verifies",
+   "expectValid": true,
+   "expectValidPython": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.go\", \"symbol\": \"Sep\", \"verified_hash\": \"49c0c01b9324\"}]\n---\n\n# D\n",
+    "src/a.go": "func Sep() string {\n\ts := `C:\\`\n\treturn s\n}\n\nfunc Other() int {\n\treturn 1\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [strings/comments] A5: Go raw string ending in backslash -- edit inside symbol is drift (line 3)",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.go\", \"symbol\": \"Sep\", \"verified_hash\": \"49c0c01b9324\"}]\n---\n\n# D\n",
+    "src/a.go": "func Sep() string {\n\ts := `C:\\`\n\treturn s_x\n}\n\nfunc Other() int {\n\treturn 1\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [strings/comments] A5b: function after that raw string -- full range verifies",
+   "expectValid": true,
+   "expectValidPython": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.go\", \"symbol\": \"Other\", \"verified_hash\": \"e28946355a87\"}]\n---\n\n# D\n",
+    "src/a.go": "func Sep() string {\n\ts := `C:\\`\n\treturn s\n}\n\nfunc Other() int {\n\treturn 1\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [strings/comments] A5b: function after that raw string -- edit inside symbol is drift (line 7)",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.go\", \"symbol\": \"Other\", \"verified_hash\": \"e28946355a87\"}]\n---\n\n# D\n",
+    "src/a.go": "func Sep() string {\n\ts := `C:\\`\n\treturn s\n}\n\nfunc Other() int {\n\treturn 8\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [strings/comments] A6: Rust lifetimes -- full range verifies",
+   "expectValid": true,
+   "expectValidPython": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.rs\", \"symbol\": \"pick\", \"verified_hash\": \"273b3ccd3afb\"}]\n---\n\n# D\n",
+    "src/a.rs": "pub fn pick<'a>(x: &'a str) -> &'a str {\n    if x.is_empty() {\n        return \"none\";\n    }\n    let y = x.trim();\n    y\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [strings/comments] A6: Rust lifetimes -- edit inside symbol is drift (line 5)",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.rs\", \"symbol\": \"pick\", \"verified_hash\": \"273b3ccd3afb\"}]\n---\n\n# D\n",
+    "src/a.rs": "pub fn pick<'a>(x: &'a str) -> &'a str {\n    if x.is_empty() {\n        return \"none\";\n    }\n    let y = x.trim_x();\n    y\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [strings/comments] A7: Java text block containing } -- full range verifies",
+   "expectValid": true,
+   "expectValidPython": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.java\", \"symbol\": \"T.json\", \"verified_hash\": \"d471ac4084d4\"}]\n---\n\n# D\n",
+    "src/a.java": "class T {\n    String json() {\n        String s = \"\"\"\n            }}\n            \"\"\";\n        return s;\n    }\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [strings/comments] A7: Java text block containing } -- edit inside symbol is drift (line 6)",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.java\", \"symbol\": \"T.json\", \"verified_hash\": \"d471ac4084d4\"}]\n---\n\n# D\n",
+    "src/a.java": "class T {\n    String json() {\n        String s = \"\"\"\n            }}\n            \"\"\";\n        return s_x;\n    }\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [strings/comments] A8: C char literal and comment -- full range verifies",
+   "expectValid": true,
+   "expectValidPython": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.c\", \"symbol\": \"f\", \"verified_hash\": \"ab47de32ae2a\"}]\n---\n\n# D\n",
+    "src/a.c": "int f(char c) {\n    if (c == '{') {\n        return 1;\n    }\n    /* } */\n    return 0;\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [strings/comments] A8: C char literal and comment -- edit inside symbol is drift (line 6)",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.c\", \"symbol\": \"f\", \"verified_hash\": \"ab47de32ae2a\"}]\n---\n\n# D\n",
+    "src/a.c": "int f(char c) {\n    if (c == '{') {\n        return 1;\n    }\n    /* } */\n    return 7;\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [strings/comments] A9: C++ raw string -- full range verifies",
+   "expectValid": true,
+   "expectValidPython": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.cpp\", \"symbol\": \"f\", \"verified_hash\": \"a45cc94e3c72\"}]\n---\n\n# D\n",
+    "src/a.cpp": "int f() {\n    const char* s = R\"(a\"}\"b)\";\n    int x = 1;\n    return x;\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [strings/comments] A9: C++ raw string -- edit inside symbol is drift (line 4)",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.cpp\", \"symbol\": \"f\", \"verified_hash\": \"a45cc94e3c72\"}]\n---\n\n# D\n",
+    "src/a.cpp": "int f() {\n    const char* s = R\"(a\"}\"b)\";\n    int x = 1;\n    return x_x;\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [strings/comments] A10: Bash heredoc containing } -- Bash symbol pin fails closed even with the correct hash",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.sh\", \"symbol\": \"build\", \"verified_hash\": \"377092498d08\"}]\n---\n\n# D\n",
+    "src/a.sh": "build() {\n  cat <<EOF\n}\nEOF\n  echo done\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [nesting] B1: same method in two classes (TS) -- full range verifies",
+   "expectValid": true,
+   "expectValidPython": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.ts\", \"symbol\": \"B.run\", \"verified_hash\": \"872dcb0fc108\"}]\n---\n\n# D\n",
+    "src/a.ts": "class A {\n  run() {\n    return 1;\n  }\n}\nclass B {\n  run() {\n    return 2;\n  }\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [nesting] B1: same method in two classes (TS) -- edit inside symbol is drift (line 8)",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.ts\", \"symbol\": \"B.run\", \"verified_hash\": \"872dcb0fc108\"}]\n---\n\n# D\n",
+    "src/a.ts": "class A {\n  run() {\n    return 1;\n  }\n}\nclass B {\n  run() {\n    return 9;\n  }\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [nesting] B2: bare name must be ambiguous (TS) fails closed",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.ts\", \"symbol\": \"run\", \"verified_hash\": \"000000000000\"}]\n---\n\n# D\n",
+    "src/a.ts": "class A {\n  run() {\n    return 1;\n  }\n}\nclass B {\n  run() {\n    return 2;\n  }\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [nesting] B3: same method in two classes (py) -- full range verifies",
+   "expectValid": true,
+   "expectValidPython": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.py\", \"symbol\": \"B.run\", \"verified_hash\": \"02d60f5f4be9\"}]\n---\n\n# D\n",
+    "src/a.py": "class A:\n    def run(self):\n        return 1\nclass B:\n    def run(self):\n        return 2\n"
+   }
+  },
+  {
+   "name": "symbol pin [nesting] B3: same method in two classes (py) -- edit inside symbol is drift (line 6)",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.py\", \"symbol\": \"B.run\", \"verified_hash\": \"02d60f5f4be9\"}]\n---\n\n# D\n",
+    "src/a.py": "class A:\n    def run(self):\n        return 1\nclass B:\n    def run(self):\n        return 9\n"
+   }
+  },
+  {
+   "name": "symbol pin [nesting] B4: nested function (py) -- full range verifies",
+   "expectValid": true,
+   "expectValidPython": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.py\", \"symbol\": \"outer.inner\", \"verified_hash\": \"a45323b28e09\"}]\n---\n\n# D\n",
+    "src/a.py": "def outer():\n    def inner():\n        return 1\n    return inner()\n"
+   }
+  },
+  {
+   "name": "symbol pin [nesting] B4: nested function (py) -- edit inside symbol is drift (line 3)",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.py\", \"symbol\": \"outer.inner\", \"verified_hash\": \"a45323b28e09\"}]\n---\n\n# D\n",
+    "src/a.py": "def outer():\n    def inner():\n        return 8\n    return inner()\n"
+   }
+  },
+  {
+   "name": "symbol pin [nesting] B4b: outer of nested function (py) -- full range verifies",
+   "expectValid": true,
+   "expectValidPython": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.py\", \"symbol\": \"outer\", \"verified_hash\": \"c6ca3880c125\"}]\n---\n\n# D\n",
+    "src/a.py": "def outer():\n    def inner():\n        return 1\n    return inner()\n"
+   }
+  },
+  {
+   "name": "symbol pin [nesting] B4b: outer of nested function (py) -- edit inside symbol is drift (line 4)",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.py\", \"symbol\": \"outer\", \"verified_hash\": \"c6ca3880c125\"}]\n---\n\n# D\n",
+    "src/a.py": "def outer():\n    def inner():\n        return 1\n    return inner_x()\n"
+   }
+  },
+  {
+   "name": "symbol pin [nesting] B5: nested function, qualified (TS) -- full range verifies",
+   "expectValid": true,
+   "expectValidPython": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.ts\", \"symbol\": \"outer.inner\", \"verified_hash\": \"9573c2d81a34\"}]\n---\n\n# D\n",
+    "src/a.ts": "function outer() {\n  function inner() {\n    return 1;\n  }\n  return inner();\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [nesting] B5: nested function, qualified (TS) -- edit inside symbol is drift (line 3)",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.ts\", \"symbol\": \"outer.inner\", \"verified_hash\": \"9573c2d81a34\"}]\n---\n\n# D\n",
+    "src/a.ts": "function outer() {\n  function inner() {\n    return 8;\n  }\n  return inner();\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [nesting] B6: same method on two receivers (Go) -- full range verifies",
+   "expectValid": true,
+   "expectValidPython": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.go\", \"symbol\": \"B.Run\", \"verified_hash\": \"080ac653d8b8\"}]\n---\n\n# D\n",
+    "src/a.go": "func (a *A) Run() int {\n\treturn 1\n}\n\nfunc (b *B) Run() int {\n\treturn 2\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [nesting] B6: same method on two receivers (Go) -- edit inside symbol is drift (line 6)",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.go\", \"symbol\": \"B.Run\", \"verified_hash\": \"080ac653d8b8\"}]\n---\n\n# D\n",
+    "src/a.go": "func (a *A) Run() int {\n\treturn 1\n}\n\nfunc (b *B) Run() int {\n\treturn 9\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [nesting] B7: same method in two impls (Rust) -- full range verifies",
+   "expectValid": true,
+   "expectValidPython": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.rs\", \"symbol\": \"B.run\", \"verified_hash\": \"706008267f46\"}]\n---\n\n# D\n",
+    "src/a.rs": "impl A {\n    fn run(&self) -> u8 {\n        1\n    }\n}\nimpl B {\n    fn run(&self) -> u8 {\n        2\n    }\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [nesting] B7: same method in two impls (Rust) -- edit inside symbol is drift (line 8)",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.rs\", \"symbol\": \"B.run\", \"verified_hash\": \"706008267f46\"}]\n---\n\n# D\n",
+    "src/a.rs": "impl A {\n    fn run(&self) -> u8 {\n        1\n    }\n}\nimpl B {\n    fn run(&self) -> u8 {\n        9\n    }\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [duplicates] C1: TS overloads fails closed",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.ts\", \"symbol\": \"f\", \"verified_hash\": \"000000000000\"}]\n---\n\n# D\n",
+    "src/a.ts": "function f(a: string): void;\nfunction f(a: number): void;\nfunction f(a: any) {\n  return;\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [duplicates] C2: Java overloads fails closed",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.java\", \"symbol\": \"T.f\", \"verified_hash\": \"000000000000\"}]\n---\n\n# D\n",
+    "src/a.java": "class T {\n    int f(int a) {\n        return a;\n    }\n    int f(String a) {\n        return 0;\n    }\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [duplicates] C3: C++ overloads fails closed",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.cpp\", \"symbol\": \"f\", \"verified_hash\": \"000000000000\"}]\n---\n\n# D\n",
+    "src/a.cpp": "int f(int a) {\n    return a;\n}\nint f(double a) {\n    return 0;\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [duplicates] C4: Python redefinition fails closed",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.py\", \"symbol\": \"f\", \"verified_hash\": \"000000000000\"}]\n---\n\n# D\n",
+    "src/a.py": "def f():\n    return 1\n\ndef f():\n    return 2\n"
+   }
+  },
+  {
+   "name": "symbol pin [duplicates] C5: TS getter and setter fails closed",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.ts\", \"symbol\": \"A.x\", \"verified_hash\": \"000000000000\"}]\n---\n\n# D\n",
+    "src/a.ts": "class A {\n  get x() {\n    return 1;\n  }\n  set x(v: number) {\n  }\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [decorators] D1: single-line Python decorator -- full range verifies",
+   "expectValid": true,
+   "expectValidPython": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.py\", \"symbol\": \"f\", \"verified_hash\": \"6ee150d61894\"}]\n---\n\n# D\n",
+    "src/a.py": "@route(\"/a\")\ndef f():\n    return 1\n"
+   }
+  },
+  {
+   "name": "symbol pin [decorators] D1: single-line Python decorator -- edit inside symbol is drift (line 1)",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.py\", \"symbol\": \"f\", \"verified_hash\": \"6ee150d61894\"}]\n---\n\n# D\n",
+    "src/a.py": "@route(\"/ax\")\ndef f():\n    return 1\n"
+   }
+  },
+  {
+   "name": "symbol pin [decorators] D2: multi-line Python decorator -- full range verifies",
+   "expectValid": true,
+   "expectValidPython": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.py\", \"symbol\": \"f\", \"verified_hash\": \"d551a8d0adc1\"}]\n---\n\n# D\n",
+    "src/a.py": "@route(\n    \"/a\",\n    methods=[\"GET\"],\n)\ndef f():\n    return 1\n"
+   }
+  },
+  {
+   "name": "symbol pin [decorators] D2: multi-line Python decorator -- edit inside symbol is drift (line 3)",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.py\", \"symbol\": \"f\", \"verified_hash\": \"d551a8d0adc1\"}]\n---\n\n# D\n",
+    "src/a.py": "@route(\n    \"/a\",\n    methods=[\"GETx\"],\n)\ndef f():\n    return 1\n"
+   }
+  },
+  {
+   "name": "symbol pin [decorators] D3: TS class decorator -- full range verifies",
+   "expectValid": true,
+   "expectValidPython": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.ts\", \"symbol\": \"S\", \"verified_hash\": \"fb8c8907b13a\"}]\n---\n\n# D\n",
+    "src/a.ts": "@Injectable({ scope: 1 })\nclass S {\n  x = 1;\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [decorators] D3: TS class decorator -- edit inside symbol is drift (line 1)",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.ts\", \"symbol\": \"S\", \"verified_hash\": \"fb8c8907b13a\"}]\n---\n\n# D\n",
+    "src/a.ts": "@Injectable({ scope: 8 })\nclass S {\n  x = 1;\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [decorators] D4: Java annotation -- full range verifies",
+   "expectValid": true,
+   "expectValidPython": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.java\", \"symbol\": \"T.f\", \"verified_hash\": \"6febbeac5347\"}]\n---\n\n# D\n",
+    "src/a.java": "class T {\n    @Transactional(readOnly = true)\n    void f() {\n        g();\n    }\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [decorators] D4: Java annotation -- edit inside symbol is drift (line 2)",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.java\", \"symbol\": \"T.f\", \"verified_hash\": \"6febbeac5347\"}]\n---\n\n# D\n",
+    "src/a.java": "class T {\n    @Transactional(readOnly = false)\n    void f() {\n        g();\n    }\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [decorators] D5: Rust attribute -- full range verifies",
+   "expectValid": true,
+   "expectValidPython": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.rs\", \"symbol\": \"f\", \"verified_hash\": \"8475505268ab\"}]\n---\n\n# D\n",
+    "src/a.rs": "#[cfg(feature = \"x\")]\nfn f() -> u8 {\n    1\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [decorators] D5: Rust attribute -- edit inside symbol is drift (line 1)",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.rs\", \"symbol\": \"f\", \"verified_hash\": \"8475505268ab\"}]\n---\n\n# D\n",
+    "src/a.rs": "#[cfg(feature = \"xx\")]\nfn f() -> u8 {\n    1\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [doc comment] D6: JSDoc (line 1 is outside truth by design) -- full range verifies",
+   "expectValid": true,
+   "expectValidPython": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.ts\", \"symbol\": \"f\", \"verified_hash\": \"4b460f5f286b\"}]\n---\n\n# D\n",
+    "src/a.ts": "/** Returns one. */\nfunction f() {\n  return 1;\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [doc comment] D6: JSDoc (line 1 is outside truth by design) -- edit outside symbol is not drift (line 1)",
+   "expectValid": true,
+   "expectValidPython": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.ts\", \"symbol\": \"f\", \"verified_hash\": \"4b460f5f286b\"}]\n---\n\n# D\n",
+    "src/a.ts": "/** Returns one.  edited */\nfunction f() {\n  return 1;\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [language] F-ts: plain ts -- full range verifies",
+   "expectValid": true,
+   "expectValidPython": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.ts\", \"symbol\": \"f\", \"verified_hash\": \"3e650d502615\"}]\n---\n\n# D\n",
+    "src/a.ts": "export function f() {\n  return 1;\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [language] F-ts: plain ts -- edit inside symbol is drift (line 2)",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.ts\", \"symbol\": \"f\", \"verified_hash\": \"3e650d502615\"}]\n---\n\n# D\n",
+    "src/a.ts": "export function f() {\n  return 8;\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [CRLF] E-ts: CRLF ts -- full range verifies",
+   "expectValid": true,
+   "expectValidPython": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.ts\", \"symbol\": \"f\", \"verified_hash\": \"3e650d502615\"}]\n---\n\n# D\n",
+    "src/a.ts": "export function f() {\r\n  return 1;\r\n}\r\n"
+   }
+  },
+  {
+   "name": "symbol pin [CRLF] E-ts: CRLF ts -- edit inside symbol is drift (line 2)",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.ts\", \"symbol\": \"f\", \"verified_hash\": \"3e650d502615\"}]\n---\n\n# D\n",
+    "src/a.ts": "export function f() {\r\n  return 8;\r\n}\r\n"
+   }
+  },
+  {
+   "name": "symbol pin [missing] G-ts: missing symbol ts fails closed",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.ts\", \"symbol\": \"nope\", \"verified_hash\": \"000000000000\"}]\n---\n\n# D\n",
+    "src/a.ts": "export function f() {\n  return 1;\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [language] F-python: plain python -- full range verifies",
+   "expectValid": true,
+   "expectValidPython": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.py\", \"symbol\": \"f\", \"verified_hash\": \"8795b1c438f5\"}]\n---\n\n# D\n",
+    "src/a.py": "def f():\n    return 1\n"
+   }
+  },
+  {
+   "name": "symbol pin [language] F-python: plain python -- edit inside symbol is drift (line 2)",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.py\", \"symbol\": \"f\", \"verified_hash\": \"8795b1c438f5\"}]\n---\n\n# D\n",
+    "src/a.py": "def f():\n    return 8\n"
+   }
+  },
+  {
+   "name": "symbol pin [CRLF] E-python: CRLF python -- full range verifies",
+   "expectValid": true,
+   "expectValidPython": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.py\", \"symbol\": \"f\", \"verified_hash\": \"8795b1c438f5\"}]\n---\n\n# D\n",
+    "src/a.py": "def f():\r\n    return 1\r\n"
+   }
+  },
+  {
+   "name": "symbol pin [CRLF] E-python: CRLF python -- edit inside symbol is drift (line 2)",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.py\", \"symbol\": \"f\", \"verified_hash\": \"8795b1c438f5\"}]\n---\n\n# D\n",
+    "src/a.py": "def f():\r\n    return 8\r\n"
+   }
+  },
+  {
+   "name": "symbol pin [missing] G-python: missing symbol python fails closed",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.py\", \"symbol\": \"nope\", \"verified_hash\": \"000000000000\"}]\n---\n\n# D\n",
+    "src/a.py": "def f():\n    return 1\n"
+   }
+  },
+  {
+   "name": "symbol pin [language] F-go: plain go -- full range verifies",
+   "expectValid": true,
+   "expectValidPython": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.go\", \"symbol\": \"F\", \"verified_hash\": \"ffc7ad1b5f82\"}]\n---\n\n# D\n",
+    "src/a.go": "func F() int {\n\treturn 1\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [language] F-go: plain go -- edit inside symbol is drift (line 2)",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.go\", \"symbol\": \"F\", \"verified_hash\": \"ffc7ad1b5f82\"}]\n---\n\n# D\n",
+    "src/a.go": "func F() int {\n\treturn 8\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [CRLF] E-go: CRLF go -- full range verifies",
+   "expectValid": true,
+   "expectValidPython": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.go\", \"symbol\": \"F\", \"verified_hash\": \"ffc7ad1b5f82\"}]\n---\n\n# D\n",
+    "src/a.go": "func F() int {\r\n\treturn 1\r\n}\r\n"
+   }
+  },
+  {
+   "name": "symbol pin [CRLF] E-go: CRLF go -- edit inside symbol is drift (line 2)",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.go\", \"symbol\": \"F\", \"verified_hash\": \"ffc7ad1b5f82\"}]\n---\n\n# D\n",
+    "src/a.go": "func F() int {\r\n\treturn 8\r\n}\r\n"
+   }
+  },
+  {
+   "name": "symbol pin [missing] G-go: missing symbol go fails closed",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.go\", \"symbol\": \"nope\", \"verified_hash\": \"000000000000\"}]\n---\n\n# D\n",
+    "src/a.go": "func F() int {\n\treturn 1\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [language] F-rust: plain rust -- full range verifies",
+   "expectValid": true,
+   "expectValidPython": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.rs\", \"symbol\": \"f\", \"verified_hash\": \"32c110373ed8\"}]\n---\n\n# D\n",
+    "src/a.rs": "fn f() -> u8 {\n    1\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [language] F-rust: plain rust -- edit inside symbol is drift (line 2)",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.rs\", \"symbol\": \"f\", \"verified_hash\": \"32c110373ed8\"}]\n---\n\n# D\n",
+    "src/a.rs": "fn f() -> u8 {\n    8\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [CRLF] E-rust: CRLF rust -- full range verifies",
+   "expectValid": true,
+   "expectValidPython": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.rs\", \"symbol\": \"f\", \"verified_hash\": \"32c110373ed8\"}]\n---\n\n# D\n",
+    "src/a.rs": "fn f() -> u8 {\r\n    1\r\n}\r\n"
+   }
+  },
+  {
+   "name": "symbol pin [CRLF] E-rust: CRLF rust -- edit inside symbol is drift (line 2)",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.rs\", \"symbol\": \"f\", \"verified_hash\": \"32c110373ed8\"}]\n---\n\n# D\n",
+    "src/a.rs": "fn f() -> u8 {\r\n    8\r\n}\r\n"
+   }
+  },
+  {
+   "name": "symbol pin [missing] G-rust: missing symbol rust fails closed",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.rs\", \"symbol\": \"nope\", \"verified_hash\": \"000000000000\"}]\n---\n\n# D\n",
+    "src/a.rs": "fn f() -> u8 {\n    1\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [language] F-java: plain java -- full range verifies",
+   "expectValid": true,
+   "expectValidPython": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.java\", \"symbol\": \"T.f\", \"verified_hash\": \"d376c50478c2\"}]\n---\n\n# D\n",
+    "src/a.java": "class T {\n    int f() {\n        return 1;\n    }\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [language] F-java: plain java -- edit inside symbol is drift (line 3)",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.java\", \"symbol\": \"T.f\", \"verified_hash\": \"d376c50478c2\"}]\n---\n\n# D\n",
+    "src/a.java": "class T {\n    int f() {\n        return 8;\n    }\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [CRLF] E-java: CRLF java -- full range verifies",
+   "expectValid": true,
+   "expectValidPython": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.java\", \"symbol\": \"T.f\", \"verified_hash\": \"d376c50478c2\"}]\n---\n\n# D\n",
+    "src/a.java": "class T {\r\n    int f() {\r\n        return 1;\r\n    }\r\n}\r\n"
+   }
+  },
+  {
+   "name": "symbol pin [CRLF] E-java: CRLF java -- edit inside symbol is drift (line 3)",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.java\", \"symbol\": \"T.f\", \"verified_hash\": \"d376c50478c2\"}]\n---\n\n# D\n",
+    "src/a.java": "class T {\r\n    int f() {\r\n        return 8;\r\n    }\r\n}\r\n"
+   }
+  },
+  {
+   "name": "symbol pin [missing] G-java: missing symbol java fails closed",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.java\", \"symbol\": \"nope\", \"verified_hash\": \"000000000000\"}]\n---\n\n# D\n",
+    "src/a.java": "class T {\n    int f() {\n        return 1;\n    }\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [language] F-c: plain c -- full range verifies",
+   "expectValid": true,
+   "expectValidPython": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.c\", \"symbol\": \"f\", \"verified_hash\": \"94b933161601\"}]\n---\n\n# D\n",
+    "src/a.c": "int f(void) {\n    return 1;\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [language] F-c: plain c -- edit inside symbol is drift (line 2)",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.c\", \"symbol\": \"f\", \"verified_hash\": \"94b933161601\"}]\n---\n\n# D\n",
+    "src/a.c": "int f(void) {\n    return 8;\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [CRLF] E-c: CRLF c -- full range verifies",
+   "expectValid": true,
+   "expectValidPython": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.c\", \"symbol\": \"f\", \"verified_hash\": \"94b933161601\"}]\n---\n\n# D\n",
+    "src/a.c": "int f(void) {\r\n    return 1;\r\n}\r\n"
+   }
+  },
+  {
+   "name": "symbol pin [CRLF] E-c: CRLF c -- edit inside symbol is drift (line 2)",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.c\", \"symbol\": \"f\", \"verified_hash\": \"94b933161601\"}]\n---\n\n# D\n",
+    "src/a.c": "int f(void) {\r\n    return 8;\r\n}\r\n"
+   }
+  },
+  {
+   "name": "symbol pin [missing] G-c: missing symbol c fails closed",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.c\", \"symbol\": \"nope\", \"verified_hash\": \"000000000000\"}]\n---\n\n# D\n",
+    "src/a.c": "int f(void) {\n    return 1;\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [language] F-cpp: plain cpp -- full range verifies",
+   "expectValid": true,
+   "expectValidPython": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.cpp\", \"symbol\": \"T.f\", \"verified_hash\": \"d376c50478c2\"}]\n---\n\n# D\n",
+    "src/a.cpp": "class T {\n    int f() {\n        return 1;\n    }\n};\n"
+   }
+  },
+  {
+   "name": "symbol pin [language] F-cpp: plain cpp -- edit inside symbol is drift (line 3)",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.cpp\", \"symbol\": \"T.f\", \"verified_hash\": \"d376c50478c2\"}]\n---\n\n# D\n",
+    "src/a.cpp": "class T {\n    int f() {\n        return 8;\n    }\n};\n"
+   }
+  },
+  {
+   "name": "symbol pin [CRLF] E-cpp: CRLF cpp -- full range verifies",
+   "expectValid": true,
+   "expectValidPython": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.cpp\", \"symbol\": \"T.f\", \"verified_hash\": \"d376c50478c2\"}]\n---\n\n# D\n",
+    "src/a.cpp": "class T {\r\n    int f() {\r\n        return 1;\r\n    }\r\n};\r\n"
+   }
+  },
+  {
+   "name": "symbol pin [CRLF] E-cpp: CRLF cpp -- edit inside symbol is drift (line 3)",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.cpp\", \"symbol\": \"T.f\", \"verified_hash\": \"d376c50478c2\"}]\n---\n\n# D\n",
+    "src/a.cpp": "class T {\r\n    int f() {\r\n        return 8;\r\n    }\r\n};\r\n"
+   }
+  },
+  {
+   "name": "symbol pin [missing] G-cpp: missing symbol cpp fails closed",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.cpp\", \"symbol\": \"nope\", \"verified_hash\": \"000000000000\"}]\n---\n\n# D\n",
+    "src/a.cpp": "class T {\n    int f() {\n        return 1;\n    }\n};\n"
+   }
+  },
+  {
+   "name": "symbol pin [language] F-bash: plain bash -- Bash symbol pin fails closed even with the correct hash",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.sh\", \"symbol\": \"f\", \"verified_hash\": \"09c20638b5b2\"}]\n---\n\n# D\n",
+    "src/a.sh": "f() {\n  echo 1\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [CRLF] E-bash: CRLF bash -- Bash symbol pin fails closed even with the correct hash",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.sh\", \"symbol\": \"f\", \"verified_hash\": \"09c20638b5b2\"}]\n---\n\n# D\n",
+    "src/a.sh": "f() {\r\n  echo 1\r\n}\r\n"
+   }
+  },
+  {
+   "name": "symbol pin [missing] G-bash: missing symbol bash fails closed",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.sh\", \"symbol\": \"nope\", \"verified_hash\": \"000000000000\"}]\n---\n\n# D\n",
+    "src/a.sh": "f() {\n  echo 1\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [code shape] H1: TS destructured param on its own line -- full range verifies",
+   "expectValid": true,
+   "expectValidPython": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.ts\", \"symbol\": \"save\", \"verified_hash\": \"cb23f1a35b23\"}]\n---\n\n# D\n",
+    "src/a.ts": "export function save(\n  { id, name }: Item,\n) {\n  write(id, name);\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [code shape] H1: TS destructured param on its own line -- edit inside symbol is drift (line 4)",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.ts\", \"symbol\": \"save\", \"verified_hash\": \"cb23f1a35b23\"}]\n---\n\n# D\n",
+    "src/a.ts": "export function save(\n  { id, name }: Item,\n) {\n  write(id, name_x);\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [code shape] H2: TS object type in signature -- full range verifies",
+   "expectValid": true,
+   "expectValidPython": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.ts\", \"symbol\": \"send\", \"verified_hash\": \"7eb623aad62f\"}]\n---\n\n# D\n",
+    "src/a.ts": "export function send(\n  opts: {\n    url: string;\n  },\n) {\n  post(opts.url);\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [code shape] H2: TS object type in signature -- edit inside symbol is drift (line 6)",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.ts\", \"symbol\": \"send\", \"verified_hash\": \"7eb623aad62f\"}]\n---\n\n# D\n",
+    "src/a.ts": "export function send(\n  opts: {\n    url: string;\n  },\n) {\n  post(opts.url_x);\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [code shape] H3: TS expression arrow on two lines -- full range verifies",
+   "expectValid": true,
+   "expectValidPython": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.ts\", \"symbol\": \"double\", \"verified_hash\": \"5c901d8e228d\"}]\n---\n\n# D\n",
+    "src/a.ts": "export const double = (x: number) =>\n  x * 2;\n"
+   }
+  },
+  {
+   "name": "symbol pin [code shape] H3: TS expression arrow on two lines -- edit inside symbol is drift (line 2)",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.ts\", \"symbol\": \"double\", \"verified_hash\": \"5c901d8e228d\"}]\n---\n\n# D\n",
+    "src/a.ts": "export const double = (x: number) =>\n  x * 9;\n"
+   }
+  },
+  {
+   "name": "symbol pin [code shape] H4: TS union of object types -- full range verifies",
+   "expectValid": true,
+   "expectValidPython": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.ts\", \"symbol\": \"Result\", \"verified_hash\": \"f9a3315c67de\"}]\n---\n\n# D\n",
+    "src/a.ts": "export type Result =\n  | { ok: true }\n  | { ok: false };\n"
+   }
+  },
+  {
+   "name": "symbol pin [code shape] H4: TS union of object types -- edit inside symbol is drift (line 3)",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.ts\", \"symbol\": \"Result\", \"verified_hash\": \"f9a3315c67de\"}]\n---\n\n# D\n",
+    "src/a.ts": "export type Result =\n  | { ok: true }\n  | { ok: true };\n"
+   }
+  },
+  {
+   "name": "symbol pin [code shape] H5: signature longer than 12 lines -- full range verifies",
+   "expectValid": true,
+   "expectValidPython": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.ts\", \"symbol\": \"long\", \"verified_hash\": \"05e09c3f148e\"}]\n---\n\n# D\n",
+    "src/a.ts": "export function long(\n  p0: string,\n  p1: string,\n  p2: string,\n  p3: string,\n  p4: string,\n  p5: string,\n  p6: string,\n  p7: string,\n  p8: string,\n  p9: string,\n  p10: string,\n  p11: string,\n  p12: string,\n) {\n  return p0;\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [code shape] H5: signature longer than 12 lines -- edit inside symbol is drift (line 16)",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.ts\", \"symbol\": \"long\", \"verified_hash\": \"05e09c3f148e\"}]\n---\n\n# D\n",
+    "src/a.ts": "export function long(\n  p0: string,\n  p1: string,\n  p2: string,\n  p3: string,\n  p4: string,\n  p5: string,\n  p6: string,\n  p7: string,\n  p8: string,\n  p9: string,\n  p10: string,\n  p11: string,\n  p12: string,\n) {\n  return p7;\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [code shape] H6: Go interface{} param on its own line -- full range verifies",
+   "expectValid": true,
+   "expectValidPython": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.go\", \"symbol\": \"Process\", \"verified_hash\": \"629f063825b4\"}]\n---\n\n# D\n",
+    "src/a.go": "func Process(\n\tv interface{},\n) error {\n\treturn handle(v)\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [code shape] H6: Go interface{} param on its own line -- edit inside symbol is drift (line 4)",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.go\", \"symbol\": \"Process\", \"verified_hash\": \"629f063825b4\"}]\n---\n\n# D\n",
+    "src/a.go": "func Process(\n\tv interface{},\n) error {\n\treturn handle(v_x)\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [code shape] H7: C pointer return -- full range verifies",
+   "expectValid": true,
+   "expectValidPython": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.c\", \"symbol\": \"dup\", \"verified_hash\": \"4c49193b6d42\"}]\n---\n\n# D\n",
+    "src/a.c": "char *dup(const char *s) {\n    return strdup(s);\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [code shape] H7: C pointer return -- edit inside symbol is drift (line 2)",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.c\", \"symbol\": \"dup\", \"verified_hash\": \"4c49193b6d42\"}]\n---\n\n# D\n",
+    "src/a.c": "char *dup(const char *s) {\n    return strdup(s_x);\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [code shape] H8: Java generic return with comma -- full range verifies",
+   "expectValid": true,
+   "expectValidPython": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.java\", \"symbol\": \"T.counts\", \"verified_hash\": \"4349ccb485d8\"}]\n---\n\n# D\n",
+    "src/a.java": "class T {\n    Map<String, Integer> counts() {\n        return null;\n    }\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [code shape] H8: Java generic return with comma -- edit inside symbol is drift (line 3)",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.java\", \"symbol\": \"T.counts\", \"verified_hash\": \"4349ccb485d8\"}]\n---\n\n# D\n",
+    "src/a.java": "class T {\n    Map<String, Integer> counts() {\n        return null_x;\n    }\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [code shape] H9: C++ out-of-line method -- full range verifies",
+   "expectValid": true,
+   "expectValidPython": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.cpp\", \"symbol\": \"Foo.bar\", \"verified_hash\": \"1d0a6be7ba22\"}]\n---\n\n# D\n",
+    "src/a.cpp": "void Foo::bar() {\n    baz();\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [code shape] H9: C++ out-of-line method -- edit inside symbol is drift (line 2)",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.cpp\", \"symbol\": \"Foo.bar\", \"verified_hash\": \"1d0a6be7ba22\"}]\n---\n\n# D\n",
+    "src/a.cpp": "void Foo::bar() {\n    baz_x();\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [code shape] H10: module constant after function (line 4 outside truth) -- full range verifies",
+   "expectValid": true,
+   "expectValidPython": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.py\", \"symbol\": \"a\", \"verified_hash\": \"0e31ba394d8b\"}]\n---\n\n# D\n",
+    "src/a.py": "def a():\n    return 1\n\nLIMIT = 5\n"
+   }
+  },
+  {
+   "name": "symbol pin [code shape] H10: module constant after function (line 4 outside truth) -- edit outside symbol is not drift (line 4)",
+   "expectValid": true,
+   "expectValidPython": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.py\", \"symbol\": \"a\", \"verified_hash\": \"0e31ba394d8b\"}]\n---\n\n# D\n",
+    "src/a.py": "def a():\n    return 1\n\nLIMIT = 12\n"
+   }
+  },
+  {
+   "name": "symbol pin [missing] H11: called but never defined (C) fails closed",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.c\", \"symbol\": \"external_call\", \"verified_hash\": \"000000000000\"}]\n---\n\n# D\n",
+    "src/a.c": "int main(void) {\n    external_call(1,\n                  2);\n    return 0;\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [encoding] I1: UTF-8 BOM -- full range verifies",
+   "expectValid": true,
+   "expectValidPython": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.ts\", \"symbol\": \"f\", \"verified_hash\": \"4b460f5f286b\"}]\n---\n\n# D\n",
+    "src/a.ts": "\ufefffunction f() {\n  return 1;\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [encoding] I1: UTF-8 BOM -- edit inside symbol is drift (line 2)",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.ts\", \"symbol\": \"f\", \"verified_hash\": \"4b460f5f286b\"}]\n---\n\n# D\n",
+    "src/a.ts": "\ufefffunction f() {\n  return 8;\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [encoding] I2: non-ASCII identifier -- full range verifies",
+   "expectValid": true,
+   "expectValidPython": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.ts\", \"symbol\": \"Caf\\u00e9\", \"verified_hash\": \"25dff6de1d95\"}]\n---\n\n# D\n",
+    "src/a.ts": "class Caf\u00e9 {\n  x = 1;\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [encoding] I2: non-ASCII identifier -- edit inside symbol is drift (line 2)",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.ts\", \"symbol\": \"Caf\\u00e9\", \"verified_hash\": \"25dff6de1d95\"}]\n---\n\n# D\n",
+    "src/a.ts": "class Caf\u00e9 {\n  x = 8;\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [encoding] I3: truncated non-ASCII name fails closed",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.ts\", \"symbol\": \"Caf\", \"verified_hash\": \"000000000000\"}]\n---\n\n# D\n",
+    "src/a.ts": "class Caf\u00e9 {\n  x = 1;\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [encoding] I4: non-ASCII type name -- full range verifies",
+   "expectValid": true,
+   "expectValidPython": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.java\", \"symbol\": \"T.make\", \"verified_hash\": \"a3b93867c20a\"}]\n---\n\n# D\n",
+    "src/a.java": "class T {\n    \u00dcber make() {\n        return null;\n    }\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [encoding] I4: non-ASCII type name -- edit inside symbol is drift (line 3)",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.java\", \"symbol\": \"T.make\", \"verified_hash\": \"a3b93867c20a\"}]\n---\n\n# D\n",
+    "src/a.java": "class T {\n    \u00dcber make() {\n        return null_x;\n    }\n}\n"
+   }
+  },
+  {
+   "name": "symbol pin [encoding] I5: Latin-1 byte in a C comment fails closed (not UTF-8)",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.c\", \"symbol\": \"f\", \"verified_hash\": \"5a178a8d607c\"}]\n---\n\n# D\n"
+   },
+   "filesBase64": {
+    "src/a.c": "aW50IGYodm9pZCkgewogICAgLyogY2Fm6SAqLwogICAgcmV0dXJuIDE7Cn0K"
+   }
+  },
+  {
+   "name": "symbol pin [parse error] TypeScript file with a syntax error fails closed",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.ts\", \"symbol\": \"f\", \"verified_hash\": \"3e650d502615\"}]\n---\n\n# D\n",
+    "src/a.ts": "export function f() {\n  return 1;\n}\n\nexport function g( {\n"
+   }
+  },
+  {
+   "name": "symbol pin [parse error] Python file with a syntax error fails closed",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.py\", \"symbol\": \"f\", \"verified_hash\": \"8795b1c438f5\"}]\n---\n\n# D\n",
+    "src/a.py": "def f():\n    return 1\n\ndef g(:\n"
+   }
+  },
+  {
+   "name": "symbol pin [unsupported] extension without a parser fails closed",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.rb\", \"symbol\": \"f\", \"verified_hash\": \"3806532c17b8\"}]\n---\n\n# D\n",
+    "src/a.rb": "def f\n  1\nend\n"
    }
   }
  ]

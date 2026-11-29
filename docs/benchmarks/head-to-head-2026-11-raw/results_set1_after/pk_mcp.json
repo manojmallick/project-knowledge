@@ -1,0 +1,924 @@
+[
+  {
+    "repo": "ky",
+    "id": "KY-CORE",
+    "passed": true,
+    "matchStatus": "full",
+    "coldMs": 249.2,
+    "warmMs": 9.6,
+    "outTok": 2415,
+    "catalogTokens": 48632,
+    "catalogSavedPct": 95,
+    "answerFiles": [
+      "source/core/Ky.ts",
+      "source/index.ts"
+    ],
+    "answerFilesTokens": 14418,
+    "answerSavedPct": 83.3,
+    "matchedExpected": [
+      "symbol:Ky",
+      "symbol:create"
+    ],
+    "missedExpected": [],
+    "skippedFiles": [],
+    "codeCount": 5,
+    "outlineCount": 1,
+    "gotSymbols": [
+      "create",
+      "createTextDecoder",
+      "validateJsonWithSchema",
+      "cloneInitHookOptions",
+      "getSupportedResponseTypes",
+      "Ky"
+    ],
+    "gotPaths": [
+      "source/core/Ky.ts",
+      "source/core/Ky.ts",
+      "source/core/Ky.ts",
+      "source/core/Ky.ts",
+      "source/core/constants.ts",
+      "source/core/Ky.ts"
+    ],
+    "reason": ""
+  },
+  {
+    "repo": "ky",
+    "id": "KY-RETRY",
+    "passed": true,
+    "matchStatus": "partial",
+    "coldMs": 3,
+    "warmMs": 3.1,
+    "outTok": 1120,
+    "catalogTokens": 48632,
+    "catalogSavedPct": 97.7,
+    "answerFiles": [
+      "source/core/Ky.ts",
+      "source/core/retry-timing.ts",
+      "source/errors/HTTPError.ts"
+    ],
+    "answerFilesTokens": 15554,
+    "answerSavedPct": 92.8,
+    "matchedExpected": [
+      "symbol:retry",
+      "symbol:calculateRetryTimingDelay"
+    ],
+    "missedExpected": [
+      "symbol:HTTPError"
+    ],
+    "skippedFiles": [],
+    "codeCount": 5,
+    "outlineCount": 0,
+    "gotSymbols": [
+      "calculateRetryTimingDelay",
+      "retry",
+      "RetryTimingHeader",
+      "parseDate",
+      "RetryTimingDateParts"
+    ],
+    "gotPaths": [
+      "source/core/retry-timing.ts",
+      "source/core/constants.ts",
+      "source/core/retry-timing.ts",
+      "source/core/retry-timing.ts",
+      "source/core/retry-timing.ts"
+    ],
+    "reason": ""
+  },
+  {
+    "repo": "hono",
+    "id": "HONO-ROUTER",
+    "passed": true,
+    "matchStatus": "full",
+    "coldMs": 611.5,
+    "warmMs": 11.7,
+    "outTok": 2036,
+    "catalogTokens": 203471,
+    "catalogSavedPct": 99,
+    "answerFiles": [
+      "src/router/reg-exp-router/router.ts",
+      "src/router/smart-router/router.ts"
+    ],
+    "answerFilesTokens": 1603,
+    "answerSavedPct": -27,
+    "matchedExpected": [
+      "symbol:RegExpRouter",
+      "symbol:SmartRouter"
+    ],
+    "missedExpected": [],
+    "skippedFiles": [],
+    "codeCount": 5,
+    "outlineCount": 0,
+    "gotSymbols": [
+      "SmartRouter",
+      "RegExpRouter",
+      "covers",
+      "endsWithWildcard",
+      "checkOptionalParameter"
+    ],
+    "gotPaths": [
+      "src/router/smart-router/router.ts",
+      "src/router/reg-exp-router/router.ts",
+      "src/router/reg-exp-router/router.ts",
+      "src/router/reg-exp-router/router.ts",
+      "src/utils/url.ts"
+    ],
+    "reason": ""
+  },
+  {
+    "repo": "hono",
+    "id": "HONO-CONTEXT",
+    "passed": true,
+    "matchStatus": "full",
+    "coldMs": 10.2,
+    "warmMs": 10.4,
+    "outTok": 1335,
+    "catalogTokens": 203471,
+    "catalogSavedPct": 99.3,
+    "answerFiles": [
+      "src/context.ts",
+      "src/request.ts"
+    ],
+    "answerFilesTokens": 9290,
+    "answerSavedPct": 85.6,
+    "matchedExpected": [
+      "symbol:Context",
+      "symbol:HonoRequest"
+    ],
+    "missedExpected": [],
+    "skippedFiles": [],
+    "codeCount": 5,
+    "outlineCount": 2,
+    "gotSymbols": [
+      "HonoRequest",
+      "Context",
+      "ApiGatewayRequestContext"
+    ],
+    "gotPaths": [
+      "src/client/types.ts",
+      "src/jsx/context.ts",
+      "src/jsx/dom/render.ts",
+      "src/router/reg-exp-router/node.ts",
+      "src/adapter/aws-lambda/types.ts",
+      "src/request.ts",
+      "src/context.ts"
+    ],
+    "reason": ""
+  },
+  {
+    "repo": "hono",
+    "id": "HONO-JSX",
+    "passed": true,
+    "matchStatus": "full",
+    "coldMs": 19.2,
+    "warmMs": 14.2,
+    "outTok": 1048,
+    "catalogTokens": 203471,
+    "catalogSavedPct": 99.5,
+    "answerFiles": [
+      "src/jsx/base.ts",
+      "src/middleware/jsx-renderer/index.ts"
+    ],
+    "answerFilesTokens": 5125,
+    "answerSavedPct": 79.6,
+    "matchedExpected": [
+      "path:src/jsx/"
+    ],
+    "missedExpected": [],
+    "skippedFiles": [],
+    "codeCount": 5,
+    "outlineCount": 0,
+    "gotSymbols": [
+      "jsxRenderer",
+      "createRenderer",
+      "RendererOptions",
+      "renderToReadableStream",
+      "jsx"
+    ],
+    "gotPaths": [
+      "src/middleware/jsx-renderer/index.ts",
+      "src/middleware/jsx-renderer/index.ts",
+      "src/middleware/jsx-renderer/index.ts",
+      "src/jsx/dom/server.ts",
+      "src/jsx/base.ts"
+    ],
+    "reason": ""
+  },
+  {
+    "repo": "hono",
+    "id": "HONO-JWT",
+    "passed": true,
+    "matchStatus": "full",
+    "coldMs": 14.8,
+    "warmMs": 8.5,
+    "outTok": 2182,
+    "catalogTokens": 203471,
+    "catalogSavedPct": 98.9,
+    "answerFiles": [
+      "src/middleware/jwt/jwt.ts",
+      "src/utils/jwt/jwt.ts"
+    ],
+    "answerFilesTokens": 3895,
+    "answerSavedPct": 44,
+    "matchedExpected": [
+      "path:jwt"
+    ],
+    "missedExpected": [],
+    "skippedFiles": [],
+    "codeCount": 5,
+    "outlineCount": 0,
+    "gotSymbols": [
+      "verify",
+      "jwt",
+      "sign",
+      "encodeJwtPart",
+      "encodeSignaturePart"
+    ],
+    "gotPaths": [
+      "src/utils/jwt/jwt.ts",
+      "src/middleware/jwt/jwt.ts",
+      "src/utils/jwt/jwt.ts",
+      "src/utils/jwt/jwt.ts",
+      "src/utils/jwt/jwt.ts"
+    ],
+    "reason": ""
+  },
+  {
+    "repo": "flask",
+    "id": "FLASK-APP",
+    "passed": true,
+    "matchStatus": "full",
+    "coldMs": 357.4,
+    "warmMs": 4.9,
+    "outTok": 608,
+    "catalogTokens": 87587,
+    "catalogSavedPct": 99.3,
+    "answerFiles": [
+      "src/flask/app.py"
+    ],
+    "answerFilesTokens": 16945,
+    "answerSavedPct": 96.4,
+    "matchedExpected": [
+      "symbol:Flask"
+    ],
+    "missedExpected": [],
+    "skippedFiles": [],
+    "codeCount": 0,
+    "outlineCount": 1,
+    "gotSymbols": [
+      "Flask"
+    ],
+    "gotPaths": [
+      "src/flask/app.py"
+    ],
+    "reason": ""
+  },
+  {
+    "repo": "flask",
+    "id": "FLASK-BLUEPRINT",
+    "passed": true,
+    "matchStatus": "full",
+    "coldMs": 9.8,
+    "warmMs": 6.8,
+    "outTok": 2961,
+    "catalogTokens": 87587,
+    "catalogSavedPct": 96.6,
+    "answerFiles": [
+      "src/flask/blueprints.py",
+      "src/flask/sansio/blueprints.py"
+    ],
+    "answerFilesTokens": 7890,
+    "answerSavedPct": 62.5,
+    "matchedExpected": [
+      "symbol:Blueprint",
+      "symbol:BlueprintSetupState"
+    ],
+    "missedExpected": [],
+    "skippedFiles": [],
+    "codeCount": 4,
+    "outlineCount": 1,
+    "gotSymbols": [
+      "BlueprintSetupState",
+      "Blueprint",
+      "_endpoint_from_view_func",
+      "blueprint"
+    ],
+    "gotPaths": [
+      "src/flask/sansio/blueprints.py",
+      "src/flask/blueprints.py",
+      "src/flask/sansio/scaffold.py",
+      "src/flask/wrappers.py",
+      "src/flask/sansio/blueprints.py"
+    ],
+    "reason": ""
+  },
+  {
+    "repo": "flask",
+    "id": "FLASK-JSON",
+    "passed": true,
+    "matchStatus": "full",
+    "coldMs": 4.9,
+    "warmMs": 1.1,
+    "outTok": 498,
+    "catalogTokens": 87587,
+    "catalogSavedPct": 99.4,
+    "answerFiles": [
+      "src/flask/json/__init__.py"
+    ],
+    "answerFilesTokens": 1396,
+    "answerSavedPct": 64.3,
+    "matchedExpected": [
+      "symbol:jsonify"
+    ],
+    "missedExpected": [],
+    "skippedFiles": [],
+    "codeCount": 1,
+    "outlineCount": 0,
+    "gotSymbols": [
+      "jsonify"
+    ],
+    "gotPaths": [
+      "src/flask/json/__init__.py"
+    ],
+    "reason": ""
+  },
+  {
+    "repo": "flask",
+    "id": "FLASK-CTX",
+    "passed": true,
+    "matchStatus": "full",
+    "coldMs": 3.8,
+    "warmMs": 4,
+    "outTok": 2766,
+    "catalogTokens": 87587,
+    "catalogSavedPct": 96.8,
+    "answerFiles": [
+      "src/flask/ctx.py"
+    ],
+    "answerFilesTokens": 4566,
+    "answerSavedPct": 39.4,
+    "matchedExpected": [
+      "symbol:AppContext",
+      "symbol:has_request_context"
+    ],
+    "missedExpected": [],
+    "skippedFiles": [],
+    "codeCount": 5,
+    "outlineCount": 1,
+    "gotSymbols": [
+      "has_request_context",
+      "has_app_context",
+      "copy_current_request_context",
+      "after_this_request",
+      "_AppCtxGlobals",
+      "AppContext"
+    ],
+    "gotPaths": [
+      "src/flask/ctx.py",
+      "src/flask/ctx.py",
+      "src/flask/ctx.py",
+      "src/flask/ctx.py",
+      "src/flask/ctx.py",
+      "src/flask/ctx.py"
+    ],
+    "reason": ""
+  },
+  {
+    "repo": "fastapi",
+    "id": "FASTAPI-APP",
+    "passed": true,
+    "matchStatus": "full",
+    "coldMs": 634,
+    "warmMs": 9.5,
+    "outTok": 459,
+    "catalogTokens": 219599,
+    "catalogSavedPct": 99.8,
+    "answerFiles": [
+      "fastapi/applications.py"
+    ],
+    "answerFilesTokens": 49639,
+    "answerSavedPct": 99.1,
+    "matchedExpected": [
+      "symbol:FastAPI"
+    ],
+    "missedExpected": [],
+    "skippedFiles": [],
+    "codeCount": 0,
+    "outlineCount": 1,
+    "gotSymbols": [
+      "FastAPI"
+    ],
+    "gotPaths": [
+      "fastapi/applications.py"
+    ],
+    "reason": ""
+  },
+  {
+    "repo": "fastapi",
+    "id": "FASTAPI-ROUTER",
+    "passed": true,
+    "matchStatus": "full",
+    "coldMs": 22.6,
+    "warmMs": 19.2,
+    "outTok": 3305,
+    "catalogTokens": 219599,
+    "catalogSavedPct": 98.5,
+    "answerFiles": [
+      "fastapi/routing.py"
+    ],
+    "answerFilesTokens": 69490,
+    "answerSavedPct": 95.2,
+    "matchedExpected": [
+      "symbol:APIRouter",
+      "symbol:APIRoute"
+    ],
+    "missedExpected": [],
+    "skippedFiles": [],
+    "codeCount": 2,
+    "outlineCount": 2,
+    "gotSymbols": [
+      "APIRoute",
+      "_APIRouteLike",
+      "APIRouter",
+      "_RouterIncludeContext"
+    ],
+    "gotPaths": [
+      "fastapi/routing.py",
+      "fastapi/routing.py",
+      "fastapi/routing.py",
+      "fastapi/routing.py"
+    ],
+    "reason": ""
+  },
+  {
+    "repo": "fastapi",
+    "id": "FASTAPI-DEPENDS",
+    "passed": true,
+    "matchStatus": "full",
+    "coldMs": 8.5,
+    "warmMs": 6.4,
+    "outTok": 2475,
+    "catalogTokens": 219599,
+    "catalogSavedPct": 98.9,
+    "answerFiles": [
+      "fastapi/params.py",
+      "fastapi/param_functions.py",
+      "fastapi/dependencies/models.py"
+    ],
+    "answerFilesTokens": 28724,
+    "answerSavedPct": 91.4,
+    "matchedExpected": [
+      "symbol:Depends",
+      "symbol:Dependant"
+    ],
+    "missedExpected": [],
+    "skippedFiles": [],
+    "codeCount": 5,
+    "outlineCount": 0,
+    "gotSymbols": [
+      "Depends",
+      "Dependant",
+      "_DependencyConcurrency",
+      "get_parameterless_sub_dependant"
+    ],
+    "gotPaths": [
+      "fastapi/param_functions.py",
+      "fastapi/dependencies/models.py",
+      "fastapi/params.py",
+      "fastapi/concurrency.py",
+      "fastapi/dependencies/utils.py"
+    ],
+    "reason": ""
+  },
+  {
+    "repo": "gin",
+    "id": "GIN-ENGINE",
+    "passed": true,
+    "matchStatus": "partial",
+    "coldMs": 307.6,
+    "warmMs": 8.8,
+    "outTok": 2524,
+    "catalogTokens": 58368,
+    "catalogSavedPct": 95.7,
+    "answerFiles": [
+      "gin.go"
+    ],
+    "answerFilesTokens": 7166,
+    "answerSavedPct": 64.8,
+    "matchedExpected": [
+      "symbol:Engine",
+      "symbol:ServeHTTP",
+      "symbol:New"
+    ],
+    "missedExpected": [
+      "symbol:Default"
+    ],
+    "skippedFiles": [],
+    "codeCount": 5,
+    "outlineCount": 0,
+    "gotSymbols": [
+      "ServeHTTP",
+      "Engine",
+      "New",
+      "handleHTTPRequest",
+      "SetTrustedProxies"
+    ],
+    "gotPaths": [
+      "gin.go",
+      "gin.go",
+      "gin.go",
+      "gin.go",
+      "gin.go"
+    ],
+    "reason": ""
+  },
+  {
+    "repo": "gin",
+    "id": "GIN-CONTEXT",
+    "passed": true,
+    "matchStatus": "partial",
+    "coldMs": 8,
+    "warmMs": 6.8,
+    "outTok": 905,
+    "catalogTokens": 58368,
+    "catalogSavedPct": 98.4,
+    "answerFiles": [
+      "context.go"
+    ],
+    "answerFilesTokens": 12084,
+    "answerSavedPct": 92.5,
+    "matchedExpected": [
+      "symbol:Context",
+      "symbol:JSON",
+      "symbol:Bind"
+    ],
+    "missedExpected": [
+      "symbol:ShouldBind"
+    ],
+    "skippedFiles": [],
+    "codeCount": 5,
+    "outlineCount": 0,
+    "gotSymbols": [
+      "Bind",
+      "JSON",
+      "Context",
+      "MustBindWith",
+      "Render"
+    ],
+    "gotPaths": [
+      "context.go",
+      "context.go",
+      "context.go",
+      "context.go",
+      "context.go"
+    ],
+    "reason": ""
+  },
+  {
+    "repo": "gin",
+    "id": "GIN-ROUTER",
+    "passed": true,
+    "matchStatus": "full",
+    "coldMs": 5.7,
+    "warmMs": 5.2,
+    "outTok": 1457,
+    "catalogTokens": 58368,
+    "catalogSavedPct": 97.5,
+    "answerFiles": [
+      "routergroup.go",
+      "gin.go"
+    ],
+    "answerFilesTokens": 9854,
+    "answerSavedPct": 85.2,
+    "matchedExpected": [
+      "symbol:RouterGroup",
+      "symbol:Handle",
+      "symbol:addRoute"
+    ],
+    "missedExpected": [],
+    "skippedFiles": [],
+    "codeCount": 5,
+    "outlineCount": 0,
+    "gotSymbols": [
+      "addRoute",
+      "Handle",
+      "RouterGroup",
+      "handle",
+      "addChild"
+    ],
+    "gotPaths": [
+      "tree.go",
+      "routergroup.go",
+      "routergroup.go",
+      "routergroup.go",
+      "tree.go"
+    ],
+    "reason": ""
+  },
+  {
+    "repo": "gin",
+    "id": "GIN-RECOVERY",
+    "passed": true,
+    "matchStatus": "full",
+    "coldMs": 4.2,
+    "warmMs": 3,
+    "outTok": 771,
+    "catalogTokens": 58368,
+    "catalogSavedPct": 98.7,
+    "answerFiles": [
+      "recovery.go"
+    ],
+    "answerFilesTokens": 1454,
+    "answerSavedPct": 47,
+    "matchedExpected": [
+      "symbol:RecoveryWithWriter",
+      "symbol:Recovery"
+    ],
+    "missedExpected": [],
+    "skippedFiles": [],
+    "codeCount": 4,
+    "outlineCount": 0,
+    "gotSymbols": [
+      "RecoveryWithWriter",
+      "Recovery",
+      "CustomRecovery",
+      "CustomRecoveryWithWriter"
+    ],
+    "gotPaths": [
+      "recovery.go",
+      "recovery.go",
+      "recovery.go",
+      "recovery.go"
+    ],
+    "reason": ""
+  },
+  {
+    "repo": "ripgrep",
+    "id": "RG-SEARCHER",
+    "passed": true,
+    "matchStatus": "full",
+    "coldMs": 1261.8,
+    "warmMs": 15.1,
+    "outTok": 1228,
+    "catalogTokens": 444047,
+    "catalogSavedPct": 99.7,
+    "answerFiles": [
+      "crates/searcher/src/searcher/mod.rs"
+    ],
+    "answerFilesTokens": 10922,
+    "answerSavedPct": 88.8,
+    "matchedExpected": [
+      "symbol:Searcher",
+      "symbol:SearcherBuilder"
+    ],
+    "missedExpected": [],
+    "skippedFiles": [],
+    "codeCount": 5,
+    "outlineCount": 0,
+    "gotSymbols": [
+      "SearcherBuilder",
+      "Searcher",
+      "searcher",
+      "Encoding",
+      "config_error_heap_limit"
+    ],
+    "gotPaths": [
+      "crates/searcher/src/searcher/mod.rs",
+      "crates/searcher/src/searcher/mod.rs",
+      "crates/core/flags/hiargs.rs",
+      "crates/searcher/src/searcher/mod.rs",
+      "crates/searcher/src/searcher/mod.rs"
+    ],
+    "reason": ""
+  },
+  {
+    "repo": "ripgrep",
+    "id": "RG-PRINTER",
+    "passed": true,
+    "matchStatus": "partial",
+    "coldMs": 17.1,
+    "warmMs": 13.1,
+    "outTok": 714,
+    "catalogTokens": 444047,
+    "catalogSavedPct": 99.8,
+    "answerFiles": [
+      "crates/printer/src/standard.rs",
+      "crates/printer/src/json.rs"
+    ],
+    "answerFilesTokens": 44229,
+    "answerSavedPct": 98.4,
+    "matchedExpected": [
+      "symbol:Standard",
+      "symbol:JSON"
+    ],
+    "missedExpected": [
+      "symbol:Summary"
+    ],
+    "skippedFiles": [],
+    "codeCount": 5,
+    "outlineCount": 0,
+    "gotSymbols": [
+      "JSON",
+      "Standard",
+      "printer"
+    ],
+    "gotPaths": [
+      "crates/printer/src/json.rs",
+      "crates/printer/src/standard.rs",
+      "crates/core/flags/hiargs.rs",
+      "crates/core/flags/defs.rs",
+      "crates/core/search.rs"
+    ],
+    "reason": ""
+  },
+  {
+    "repo": "ripgrep",
+    "id": "RG-REGEX",
+    "passed": true,
+    "matchStatus": "full",
+    "coldMs": 15.7,
+    "warmMs": 14.7,
+    "outTok": 553,
+    "catalogTokens": 444047,
+    "catalogSavedPct": 99.9,
+    "answerFiles": [
+      "crates/regex/src/matcher.rs",
+      "crates/pcre2/src/matcher.rs"
+    ],
+    "answerFilesTokens": 11084,
+    "answerSavedPct": 95,
+    "matchedExpected": [
+      "symbol:RegexMatcher",
+      "symbol:RegexMatcherBuilder"
+    ],
+    "missedExpected": [],
+    "skippedFiles": [],
+    "codeCount": 5,
+    "outlineCount": 0,
+    "gotSymbols": [
+      "RegexMatcherBuilder",
+      "RegexMatcher"
+    ],
+    "gotPaths": [
+      "crates/regex/src/matcher.rs",
+      "crates/regex/src/matcher.rs",
+      "crates/pcre2/src/matcher.rs",
+      "crates/pcre2/src/matcher.rs",
+      "crates/searcher/src/testutil.rs"
+    ],
+    "reason": ""
+  },
+  {
+    "repo": "ripgrep",
+    "id": "RG-WALK",
+    "passed": true,
+    "matchStatus": "full",
+    "coldMs": 16.5,
+    "warmMs": 14.7,
+    "outTok": 976,
+    "catalogTokens": 444047,
+    "catalogSavedPct": 99.8,
+    "answerFiles": [
+      "crates/ignore/src/walk.rs"
+    ],
+    "answerFilesTokens": 26405,
+    "answerSavedPct": 96.3,
+    "matchedExpected": [
+      "symbol:WalkBuilder",
+      "symbol:WalkParallel"
+    ],
+    "missedExpected": [],
+    "skippedFiles": [],
+    "codeCount": 5,
+    "outlineCount": 0,
+    "gotSymbols": [
+      "WalkParallel",
+      "WalkBuilder",
+      "walk_collect_parallel",
+      "walk_collect_entries_parallel",
+      "normal_path"
+    ],
+    "gotPaths": [
+      "crates/ignore/src/walk.rs",
+      "crates/ignore/src/walk.rs",
+      "crates/ignore/src/walk.rs",
+      "crates/ignore/src/walk.rs",
+      "crates/ignore/src/walk.rs"
+    ],
+    "reason": ""
+  },
+  {
+    "repo": "tanstack-query",
+    "id": "TQ-CLIENT",
+    "passed": true,
+    "matchStatus": "full",
+    "coldMs": 1335.7,
+    "warmMs": 23.9,
+    "outTok": 1096,
+    "catalogTokens": 470673,
+    "catalogSavedPct": 99.8,
+    "answerFiles": [
+      "packages/query-core/src/queryClient.ts"
+    ],
+    "answerFilesTokens": 10221,
+    "answerSavedPct": 89.3,
+    "matchedExpected": [
+      "symbol:QueryClient"
+    ],
+    "missedExpected": [],
+    "skippedFiles": [],
+    "codeCount": 2,
+    "outlineCount": 2,
+    "gotSymbols": [
+      "QueryClient",
+      "QueryDefaults"
+    ],
+    "gotPaths": [
+      "packages/solid-query/src/QueryClient.ts",
+      "packages/query-core/src/queryClient.ts",
+      "packages/query-core/src/queryClient.ts",
+      "packages/vue-query/src/queryClient.ts"
+    ],
+    "reason": ""
+  },
+  {
+    "repo": "tanstack-query",
+    "id": "TQ-OBSERVER",
+    "passed": true,
+    "matchStatus": "full",
+    "coldMs": 22.9,
+    "warmMs": 15.7,
+    "outTok": 2030,
+    "catalogTokens": 470673,
+    "catalogSavedPct": 99.6,
+    "answerFiles": [
+      "packages/query-core/src/queryObserver.ts",
+      "packages/react-query/src/useQuery.ts"
+    ],
+    "answerFilesTokens": 10372,
+    "answerSavedPct": 80.4,
+    "matchedExpected": [
+      "symbol:QueryObserver",
+      "symbol:useQuery"
+    ],
+    "missedExpected": [],
+    "skippedFiles": [],
+    "codeCount": 5,
+    "outlineCount": 1,
+    "gotSymbols": [
+      "useQuery",
+      "useBaseQuery",
+      "QueryObserver"
+    ],
+    "gotPaths": [
+      "packages/preact-query/src/useQuery.ts",
+      "packages/react-query/src/useQuery.ts",
+      "packages/preact-query/src/useBaseQuery.ts",
+      "packages/solid-query/src/useQuery.ts",
+      "packages/vue-query/src/useQuery.ts",
+      "packages/query-core/src/queryObserver.ts"
+    ],
+    "reason": ""
+  },
+  {
+    "repo": "tanstack-query",
+    "id": "TQ-CACHE",
+    "passed": true,
+    "matchStatus": "full",
+    "coldMs": 15.7,
+    "warmMs": 14.7,
+    "outTok": 2090,
+    "catalogTokens": 470673,
+    "catalogSavedPct": 99.6,
+    "answerFiles": [
+      "packages/query-core/src/queryCache.ts",
+      "packages/query-core/src/mutationCache.ts"
+    ],
+    "answerFilesTokens": 6363,
+    "answerSavedPct": 67.2,
+    "matchedExpected": [
+      "symbol:QueryCache",
+      "symbol:MutationCache"
+    ],
+    "missedExpected": [],
+    "skippedFiles": [],
+    "codeCount": 5,
+    "outlineCount": 2,
+    "gotSymbols": [
+      "MutationCache",
+      "cloneDeepUnref",
+      "QueryCache",
+      "MutationCacheConfig",
+      "MutationCacheNotifyEvent"
+    ],
+    "gotPaths": [
+      "packages/vue-query/src/mutationCache.ts",
+      "packages/vue-query/src/utils.ts",
+      "packages/vue-query/src/queryCache.ts",
+      "packages/query-core/src/mutationCache.ts",
+      "packages/query-core/src/mutationCache.ts",
+      "packages/query-core/src/mutationCache.ts",
+      "packages/query-core/src/queryCache.ts"
+    ],
+    "reason": ""
+  }
+]

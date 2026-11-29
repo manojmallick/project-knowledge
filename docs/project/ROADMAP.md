@@ -2,7 +2,7 @@
 schema: "project-records/v1"
 kind: "roadmap"
 id: "project-knowledge-roadmap"
-updated: "2026-11-29"
+updated: "2026-11-30"
 ---
 # Roadmap (`0.1.x`)
 
@@ -14,6 +14,6 @@ Baseline: [Scope](SCOPE.md).
 | R-02 | Catalog allowlist, `<=250` line slices, opt-in `dedup`, and drift checks | implemented | passed | sampled | not_deployed | accepted | [Decision D-0001](decisions/D-0001-mcp-and-records-architecture.md) |
 | R-03 | Offline quickstart example, TSX fixture, and CI workflow | implemented | passed | sampled | not_deployed | accepted | [Worklog](work/2026-11.md) |
 
-## Verification Coverage & Limits (2026-11-29)
-- **Replay (`passed`):** `packages/mcp-server` (`32/32` unit & CLI/harness tests including `76` shared drift conformance cases, TS/Python/Go/Rust caller lookup fixtures, Node/Python `checked` reference-count parity, and `40`-phrasing caller-intent table checks; `16/16` `bench/run.mjs --strict`), Python tools (`13/13`), `project_records.py` suite (`15/15`), `examples/quickstart` unittest (`1/1`), strict drift checks (`check_record_drift.py` + `pk-mcp drift`), `sync_catalog.py --check`, and `bench/score-blind.mjs` dry-run/join pipeline.
+## Verification Coverage & Limits (2026-11-30)
+- **Replay (`passed`):** `packages/mcp-server` (`43/43` Node tests; the symbol-pin, parser-failure and `--defer-symbol-pins` work came after acceptance and is not yet reviewed or accepted; `211` shared drift conformance cases, TS/Python/Go/Rust caller lookup fixtures, Node/Python `checked` reference-count parity, and `40`-phrasing caller-intent table checks; `16/16` `bench/run.mjs --strict`), Python tools (`21/21`), `project_records.py` suite (`15/15`), `examples/quickstart` unittest (`1/1`), strict drift checks (`check_record_drift.py` + `pk-mcp drift`), `sync_catalog.py --check`, and `bench/score-blind.mjs` dry-run/join pipeline.
 - **Sandbox (`sampled`):** `7` pinned GitHub repos (`24/24` probes in `external.mjs`, `20 full / 4 partial / 0 fail` after 3 fixture fixes; Set 2 callers `10/10` vs corrected `Serena` `8/2/0`; held-out Set 3 callers `8/0/2` for `pk-mcp` vs corrected `Serena` `9/1/0`), documented in the [head-to-head report](../benchmarks/head-to-head-2026-11.md) alongside `claude-context-core` (in-memory + Ollama `nomic-embed-text`), `Aider RepoMap`, `Search+Read`, and `Whole-Catalog Size Calculation` (`0/10` zero-overlap paraphrases), plus a 162-run (`164`-grade) `claude-sonnet-5-5` V1/V2 paired study across a 624-file private full-stack monorepo, `honojs/hono`, and `BurntSushi/ripgrep` (Track B records + drift: `-59.4%` to `-66.5%` input tokens, `2.00` vs `1.00` drift catch; bare-code single small files and `ToolSearch` remain mixed/net-positive). Repository remains `PRIVATE` with Docs off (`404`); npm package publishing remains `not_deployed`.

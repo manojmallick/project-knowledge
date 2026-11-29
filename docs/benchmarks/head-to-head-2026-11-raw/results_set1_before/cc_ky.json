@@ -1,0 +1,43 @@
+[
+  {
+    "repo": "ky",
+    "id": "KY-CORE",
+    "status": "partial",
+    "outTok": 4176,
+    "ms": 48.6,
+    "indexMs": 69088.6,
+    "indexedFiles": 31,
+    "totalChunks": 106,
+    "matchedCount": 1,
+    "totalReq": 2,
+    "matchedSyms": [
+      "Ky"
+    ],
+    "missedSyms": [
+      "create"
+    ],
+    "matchedPaths": [],
+    "missedPaths": []
+  },
+  {
+    "repo": "ky",
+    "id": "KY-RETRY",
+    "status": "partial",
+    "outTok": 6054,
+    "ms": 57,
+    "indexMs": 69088.6,
+    "indexedFiles": 31,
+    "totalChunks": 106,
+    "matchedCount": 1,
+    "totalReq": 3,
+    "matchedSyms": [
+      "retry"
+    ],
+    "missedSyms": [
+      "calculateRetryDelay",
+      "HTTPError"
+    ],
+    "matchedPaths": [],
+    "missedPaths": []
+  }
+]

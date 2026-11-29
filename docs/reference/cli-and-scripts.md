@@ -55,10 +55,40 @@ Managed records (those validated by `project_records.py`) must use the inline JS
 
 Both this script and `pk-mcp drift` must give the verdicts recorded in `tools/drift-conformance.json`; add a case there before changing either parser.
 
+**Symbol pins** (`{"path", "symbol", "verified_hash"}`, with `Parent.symbol` to disambiguate) are verified only by `pk-mcp drift`. The hash is SHA-256 over the symbol's whole lines (UTF-8 without BOM, line breaks normalised to LF, no trailing newline). Decorators, annotations and Rust attributes are inside the range; doc comments are not. This script has no parser:
+
+- **Default:** every symbol pin is invalid.
+- **`--defer-symbol-pins`:** symbol pins are listed under `deferred`, left out of `checked`, and announced on stderr as not verified. A missing file, unsafe path, empty symbol or short hash still fails. Whole-file pins are checked exactly as without the flag. It cannot be combined with `--refresh`.
+- `--refresh` leaves symbol entries unchanged, lists them under `skippedSymbolPins` and exits 1.
+
+`--propose <file>` (both checkers) never writes over `PROJECT.md`, `docs/project/`, `knowledge-project.json`, `.git` or a symlink, in any letter case. It does not protect other existing files, so give it a new file name.
+
 ```sh
 python3 tools/check_record_drift.py --root . --strict
 python3 tools/check_record_drift.py --root . --refresh docs/project/decisions/D-0002-async-discount-pipeline.md
 ```
+
+### CI setup
+
+**Without symbol pins.** One step is enough, and it fails if someone adds a symbol pin:
+
+```yaml
+- run: python3 tools/check_record_drift.py --root . --strict
+```
+
+**With symbol pins.** Both steps are required, in the same required job. `--defer-symbol-pins` on its own verifies no symbol pin:
+
+```yaml
+- uses: actions/setup-node@v4
+  with: { node-version: "22" }
+- run: python3 tools/check_record_drift.py --root . --strict --defer-symbol-pins
+- run: |
+    npm --prefix path/to/project-knowledge/packages/mcp-server ci
+    npm --prefix path/to/project-knowledge/packages/mcp-server run build
+    node path/to/project-knowledge/packages/mcp-server/dist/cli.js drift --root . --strict
+```
+
+`pk-mcp drift --strict` alone also covers both kinds of pin. This repository has no symbol pins and runs both checkers without the flag.
 
 ---
 

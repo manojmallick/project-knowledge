@@ -1,0 +1,252 @@
+[
+  {
+    "repo": "ky",
+    "id": "CALL3-KY-CLONEDEEP",
+    "kind": "caller",
+    "query": "Where is cloneDeep called in ky?",
+    "targetSymbol": "cloneDeep",
+    "status": "full",
+    "outTok": 249,
+    "ms": 142.8,
+    "matchedExpected": [
+      "symbol:cloneInitHookOptions",
+      "symbol:createInstance"
+    ],
+    "missedExpected": [],
+    "gotSymbols": [
+      "cloneInitHookOptions",
+      "createInstance",
+      "cloneDeep"
+    ],
+    "gotPaths": [
+      "source/core/Ky.ts",
+      "source/index.ts",
+      "source/utils/merge.ts"
+    ]
+  },
+  {
+    "repo": "hono",
+    "id": "CALL3-HONO-SPLITROUTING",
+    "kind": "caller",
+    "query": "Trace every caller of splitRoutingPath",
+    "targetSymbol": "splitRoutingPath",
+    "status": "fail",
+    "outTok": 841,
+    "ms": 338.4,
+    "matchedExpected": [],
+    "missedExpected": [
+      "symbol:basePath",
+      "symbol:insert",
+      "symbol:getPathPrefixLength"
+    ],
+    "gotSymbols": [
+      "splitRoutingPath",
+      "every",
+      "splitPath",
+      "replaceGroupMarks",
+      "extractGroupsFromPath"
+    ],
+    "gotPaths": [
+      "src/utils/url.ts",
+      "src/middleware/combine/index.ts",
+      "src/utils/url.ts",
+      "src/utils/url.ts",
+      "src/utils/url.ts"
+    ]
+  },
+  {
+    "repo": "hono",
+    "id": "CALL3-HONO-DECODEB64URL",
+    "kind": "caller",
+    "query": "Which functions use decodeBase64Url?",
+    "targetSymbol": "decodeBase64Url",
+    "status": "full",
+    "outTok": 204,
+    "ms": 2.8,
+    "matchedExpected": [
+      "symbol:decodeJwtPart",
+      "symbol:verify"
+    ],
+    "missedExpected": [],
+    "gotSymbols": [
+      "decodeJwtPart",
+      "verify"
+    ],
+    "gotPaths": [
+      "src/utils/jwt/jwt.ts",
+      "src/utils/jwt/jwt.ts"
+    ]
+  },
+  {
+    "repo": "flask",
+    "id": "CALL3-FLASK-DOTENV",
+    "kind": "caller",
+    "query": "Find all usages of get_load_dotenv",
+    "targetSymbol": "get_load_dotenv",
+    "status": "full",
+    "outTok": 209,
+    "ms": 210.8,
+    "matchedExpected": [
+      "symbol:run",
+      "symbol:__init__",
+      "path:src/flask/app.py",
+      "path:src/flask/cli.py"
+    ],
+    "missedExpected": [],
+    "gotSymbols": [
+      "run",
+      "__init__"
+    ],
+    "gotPaths": [
+      "src/flask/app.py",
+      "src/flask/cli.py"
+    ]
+  },
+  {
+    "repo": "flask",
+    "id": "CALL3-FLASK-SENDFROMDIR",
+    "kind": "caller",
+    "query": "What invokes send_from_directory in flask?",
+    "targetSymbol": "send_from_directory",
+    "status": "full",
+    "outTok": 207,
+    "ms": 1.9,
+    "matchedExpected": [
+      "symbol:send_static_file",
+      "path:src/flask/app.py",
+      "path:src/flask/blueprints.py"
+    ],
+    "missedExpected": [],
+    "gotSymbols": [
+      "send_static_file"
+    ],
+    "gotPaths": [
+      "src/flask/app.py",
+      "src/flask/blueprints.py"
+    ]
+  },
+  {
+    "repo": "fastapi",
+    "id": "CALL3-FASTAPI-SOLVEDEPS",
+    "kind": "caller",
+    "query": "List callers of solve_dependencies",
+    "targetSymbol": "solve_dependencies",
+    "status": "full",
+    "outTok": 270,
+    "ms": 385.9,
+    "matchedExpected": [
+      "symbol:app",
+      "symbol:_solve_dependencies",
+      "path:fastapi/routing.py"
+    ],
+    "missedExpected": [],
+    "gotSymbols": [
+      "app",
+      "_solve_dependencies"
+    ],
+    "gotPaths": [
+      "fastapi/routing.py",
+      "fastapi/routing.py",
+      "fastapi/routing.py"
+    ]
+  },
+  {
+    "repo": "fastapi",
+    "id": "CALL3-FASTAPI-FLATMODELS",
+    "kind": "caller",
+    "query": "Where is get_flat_models_from_fields used?",
+    "targetSymbol": "get_flat_models_from_fields",
+    "status": "full",
+    "outTok": 275,
+    "ms": 2,
+    "matchedExpected": [
+      "symbol:get_definitions",
+      "symbol:get_flat_models_from_model",
+      "symbol:get_openapi"
+    ],
+    "missedExpected": [],
+    "gotSymbols": [
+      "get_definitions",
+      "get_flat_models_from_model",
+      "get_openapi"
+    ],
+    "gotPaths": [
+      "fastapi/_compat/v2.py",
+      "fastapi/_compat/v2.py",
+      "fastapi/openapi/utils.py"
+    ]
+  },
+  {
+    "repo": "gin",
+    "id": "CALL3-GIN-CLEANPATH",
+    "kind": "caller",
+    "query": "Which functions reference cleanPath in gin?",
+    "targetSymbol": "cleanPath",
+    "status": "full",
+    "outTok": 203,
+    "ms": 180.5,
+    "matchedExpected": [
+      "symbol:handleHTTPRequest",
+      "symbol:redirectFixedPath"
+    ],
+    "missedExpected": [],
+    "gotSymbols": [
+      "handleHTTPRequest",
+      "redirectFixedPath"
+    ],
+    "gotPaths": [
+      "gin.go",
+      "gin.go"
+    ]
+  },
+  {
+    "repo": "ripgrep",
+    "id": "CALL3-RG-DETECTBINARY",
+    "kind": "caller",
+    "query": "Show where detect_binary is invoked",
+    "targetSymbol": "detect_binary",
+    "status": "fail",
+    "outTok": 382,
+    "ms": 726.7,
+    "matchedExpected": [],
+    "missedExpected": [
+      "symbol:sink_matched",
+      "symbol:sink_before_context",
+      "symbol:sink_after_context",
+      "symbol:sink_other_context",
+      "symbol:run"
+    ],
+    "gotSymbols": [
+      "detect_binary"
+    ],
+    "gotPaths": [
+      "crates/searcher/src/searcher/core.rs"
+    ]
+  },
+  {
+    "repo": "tanstack-query",
+    "id": "CALL3-TQ-HASHKEYOPT",
+    "kind": "caller",
+    "query": "What calls hashQueryKeyByOptions?",
+    "targetSymbol": "hashQueryKeyByOptions",
+    "status": "full",
+    "outTok": 294,
+    "ms": 590.6,
+    "matchedExpected": [
+      "symbol:build",
+      "symbol:defaultQueryOptions",
+      "symbol:matchQuery"
+    ],
+    "missedExpected": [],
+    "gotSymbols": [
+      "build",
+      "defaultQueryOptions",
+      "matchQuery"
+    ],
+    "gotPaths": [
+      "packages/query-core/src/queryCache.ts",
+      "packages/query-core/src/queryClient.ts",
+      "packages/query-core/src/utils.ts"
+    ]
+  }
+]

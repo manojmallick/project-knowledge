@@ -27,6 +27,7 @@ import {
   validateCodeFileContent,
   type SymbolEntry,
 } from "./ast.js";
+import { listPinSymbols, resolveSymbolPin, SymbolResolutionError, type PinSymbol } from "./pins.js";
 
 export type DriftRefStatus =
   | "verified"
@@ -36,7 +37,8 @@ export type DriftRefStatus =
   | "invalid_path"
   | "invalid_symbol"
   | "missing_symbol"
-  | "ambiguous_symbol";
+  | "ambiguous_symbol"
+  | "unverifiable_symbol";
 
 export interface CodeRefVerification {
   path: string;
@@ -507,431 +509,6 @@ function parseFrontmatter(text: string): Record<string, unknown> {
   return result;
 }
 
-interface DriftSymbolSpan {
-  name: string;
-  kind: string;
-  parent?: string;
-  start: number;
-  end: number;
-  scopeOnly: boolean;
-}
-
-class SymbolResolutionError extends Error {
-  readonly code: "invalid_symbol" | "missing_symbol" | "ambiguous_symbol";
-  constructor(code: "invalid_symbol" | "missing_symbol" | "ambiguous_symbol", message: string) {
-    super(message);
-    this.code = code;
-  }
-}
-
-const DRIFT_CONTROL_FLOW = new Set([
-  "if", "else", "for", "while", "switch", "catch", "return", "throw", "new",
-  "await", "typeof", "delete", "void", "sizeof", "select", "match", "loop",
-]);
-const DRIFT_PY_DEF_RE = /^(?:async\s+)?def\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/;
-const DRIFT_PY_CLASS_RE = /^class\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:[:([]|$)/;
-const DRIFT_JS_EXTS = new Set([".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"]);
-const DRIFT_CPP_JAVA_EXTS = new Set([".java", ".c", ".h", ".cpp"]);
-const DRIFT_JS_FUNC_RE =
-  /^(?:export\s+(?:default\s+)?)?(?:declare\s+)?(?:async\s+)?function\*?\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(?:<[^>]*>)?\s*\(/;
-const DRIFT_JS_ARROW_RE =
-  /^(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(?::[^=]+)?=\s*(?:async\s+)?(?:function\b|\([^)]*\)\s*(?::[^=]+)?=>|[A-Za-z_$][A-Za-z0-9_$]*\s*=>)/;
-const DRIFT_JS_CLASS_RE = /^(?:export\s+(?:default\s+)?)?(?:abstract\s+)?class\s+([A-Za-z_$][A-Za-z0-9_$]*)\b/;
-const DRIFT_JS_TYPE_RE = /^(?:export\s+)?(interface|type|enum|namespace)\s+([A-Za-z_$][A-Za-z0-9_$]*)\b/;
-const DRIFT_JS_METHOD_RE =
-  /^(?:(?:public|private|protected|static|readonly|override|abstract|async|get|set)\s+)*([#A-Za-z_$][A-Za-z0-9_$]*)\s*(?:<[^>]*>)?\s*\(/;
-const DRIFT_GO_FUNC_RE =
-  /^func\s+(?:\((?:[A-Za-z_][A-Za-z0-9_]*\s+)?\*?([A-Za-z_][A-Za-z0-9_]*)\s*\)\s*)?([A-Za-z_][A-Za-z0-9_]*)\s*(?:\[[^\]]*\]\s*)?\(/;
-const DRIFT_GO_TYPE_RE = /^type\s+([A-Za-z_][A-Za-z0-9_]*)\s+(?:struct|interface)\b/;
-const DRIFT_RS_FN_RE =
-  /^(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?(?:extern\s+(?:"[^"]+"\s+)?)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\b/;
-const DRIFT_RS_TYPE_RE = /^(?:pub(?:\([^)]*\))?\s+)?(?:struct|enum|trait|mod)\s+([A-Za-z_][A-Za-z0-9_]*)\b/;
-const DRIFT_RS_IMPL_RE = /^impl(?:<[^>]*>)?\s+(?:[A-Za-z0-9_:<>]+\s+for\s+)?([A-Za-z_][A-Za-z0-9_]*)\b/;
-const DRIFT_SH_FUNC_RE = /^(?:function\s+([A-Za-z_][A-Za-z0-9_-]*)(?:\s*\(\))?|([A-Za-z_][A-Za-z0-9_-]*)\s*\(\))/;
-const DRIFT_JAVA_TYPE_RE =
-  /^(?:(?:public|private|protected|static|final|abstract|sealed)\s+)*(?:class|interface|enum|record|struct)\s+([A-Za-z_][A-Za-z0-9_]*)\b/;
-const DRIFT_JAVA_FUNC_RE = /^(?:[\w:<>*&\s[\]]+\s+)?([~A-Za-z_][A-Za-z0-9_]*)\s*\(/;
-
-function extractPythonDriftSpans(lines: string[]): DriftSymbolSpan[] {
-  const prevNonBlank = new Array<number>(lines.length + 1).fill(0);
-  let lastCode = 0;
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    const stripped = line.trim();
-    if (stripped && !(!/^[ \t]/.test(line) && stripped.startsWith("#"))) {
-      lastCode = i + 1;
-    }
-    prevNonBlank[i + 1] = lastCode;
-  }
-
-  const symbols: DriftSymbolSpan[] = [];
-  const stack: (DriftSymbolSpan & { indent: number })[] = [];
-  let inTriple: string | null = null;
-
-  for (let idx = 0; idx < lines.length; idx++) {
-    const ln = idx + 1;
-    const raw = lines[idx];
-    const lineStartedInStr = inTriple !== null;
-    let i = 0;
-    let escaped = false;
-    while (i < raw.length) {
-      const ch = raw[i];
-      if (inTriple !== null) {
-        if (escaped) {
-          escaped = false;
-          i++;
-          continue;
-        }
-        if (ch === "\\") {
-          escaped = true;
-          i++;
-          continue;
-        }
-        if (raw.startsWith(inTriple, i)) {
-          inTriple = null;
-          i += 3;
-          continue;
-        }
-        i++;
-        continue;
-      }
-      if (ch === "#") break;
-      if (raw.startsWith('"""', i) || raw.startsWith("'''", i)) {
-        inTriple = raw.slice(i, i + 3);
-        i += 3;
-        continue;
-      }
-      if (ch === '"' || ch === "'") {
-        const q = ch;
-        i++;
-        let esc = false;
-        while (i < raw.length) {
-          if (esc) esc = false;
-          else if (raw[i] === "\\") esc = true;
-          else if (raw[i] === q) break;
-          i++;
-        }
-      }
-      i++;
-    }
-
-    if (lineStartedInStr) continue;
-    const stripped = raw.replace(/^[ \t]+/, "");
-    if (!stripped || stripped.startsWith("#")) continue;
-    const indent = raw.slice(0, raw.length - stripped.length).replace(/\t/g, "    ").length;
-
-    const mDef = DRIFT_PY_DEF_RE.exec(stripped);
-    const mCls = mDef ? null : DRIFT_PY_CLASS_RE.exec(stripped);
-    if (!mDef && !mCls) continue;
-
-    let startLn = ln;
-    while (startLn > 1) {
-      const above = lines[startLn - 2];
-      const abStripped = above.replace(/^[ \t]+/, "");
-      const abInd = above.slice(0, above.length - abStripped.length).replace(/\t/g, "    ").length;
-      if (abStripped.startsWith("@") && abInd === indent) {
-        startLn--;
-      } else {
-        break;
-      }
-    }
-
-    const closeAt = Math.max(1, prevNonBlank[startLn - 1]);
-    while (stack.length > 0 && stack[stack.length - 1].indent >= indent) {
-      const top = stack.pop()!;
-      top.end = Math.max(top.start, closeAt);
-    }
-
-    const parent = stack.length > 0 ? stack[stack.length - 1].name : undefined;
-    const name = (mDef ? mDef[1] : mCls![1]);
-    const kind = mDef ? "function" : "class";
-    const entry: DriftSymbolSpan & { indent: number } = {
-      name,
-      kind,
-      parent,
-      start: startLn,
-      end: ln,
-      scopeOnly: false,
-      indent,
-    };
-    stack.push(entry);
-    symbols.push(entry);
-  }
-
-  const eofLine = Math.max(1, prevNonBlank[lines.length]);
-  while (stack.length > 0) {
-    const top = stack.pop()!;
-    top.end = Math.max(top.start, eofLine);
-  }
-  return symbols;
-}
-
-function scanBraceCodeLines(lines: string[], hashComments: boolean) {
-  const out: { code: string; depthBefore: number; depthAfter: number }[] = [];
-  let depth = 0;
-  let inBlock = false;
-  let inQuote: string | null = null;
-  for (const raw of lines) {
-    const depthBefore = depth;
-    const chars: string[] = [];
-    let i = 0;
-    const n = raw.length;
-    while (i < n) {
-      const ch = raw[i];
-      const nxt = i + 1 < n ? raw[i + 1] : "";
-      if (inBlock) {
-        if (ch === "*" && nxt === "/") {
-          inBlock = false;
-          chars.push(" ", " ");
-          i += 2;
-          continue;
-        }
-        chars.push(" ");
-        i++;
-        continue;
-      }
-      if (inQuote !== null) {
-        if (ch === "\\") {
-          chars.push(" ", " ");
-          i += 2;
-          continue;
-        }
-        if (ch === inQuote) inQuote = null;
-        chars.push(" ");
-        i++;
-        continue;
-      }
-      if (ch === "/" && nxt === "*") {
-        inBlock = true;
-        chars.push(" ", " ");
-        i += 2;
-        continue;
-      }
-      if (ch === "/" && nxt === "/") break;
-      if (hashComments && ch === "#" && (i === 0 || /\s/.test(raw[i - 1]))) break;
-      if (ch === '"' || ch === "'" || ch === "`") {
-        inQuote = ch;
-        chars.push(" ");
-        i++;
-        continue;
-      }
-      if (ch === "{") depth++;
-      else if (ch === "}") depth = Math.max(0, depth - 1);
-      chars.push(ch);
-      i++;
-    }
-    if (inQuote === '"' || inQuote === "'") inQuote = null;
-    out.push({ code: chars.join(""), depthBefore, depthAfter: depth });
-  }
-  return out;
-}
-
-interface BraceScopeFrame {
-  name: string;
-  kind: string;
-  isContainer: boolean;
-  closeDepth: number;
-  bodyDepth: number;
-  entry: DriftSymbolSpan;
-}
-
-function matchBraceDecl(
-  ext: string,
-  trimmed: string,
-  depthBefore: number,
-  scopeStack: BraceScopeFrame[],
-): { name: string; kind: string; parent?: string; isContainer: boolean; scopeOnly: boolean; singleStmt: boolean } | null {
-  if (!trimmed || trimmed.startsWith("}") || trimmed.startsWith("//") || trimmed.startsWith("/*")) return null;
-  let topContainer: BraceScopeFrame | undefined;
-  for (let i = scopeStack.length - 1; i >= 0; i--) {
-    if (scopeStack[i].isContainer) {
-      topContainer = scopeStack[i];
-      break;
-    }
-  }
-  const parent = topContainer?.name;
-
-  if (DRIFT_JS_EXTS.has(ext)) {
-    let m = DRIFT_JS_FUNC_RE.exec(trimmed);
-    if (m) return { name: m[1], kind: "function", parent, isContainer: false, scopeOnly: false, singleStmt: false };
-    m = DRIFT_JS_ARROW_RE.exec(trimmed);
-    if (m) return { name: m[1], kind: "function", parent, isContainer: false, scopeOnly: false, singleStmt: false };
-    m = DRIFT_JS_CLASS_RE.exec(trimmed);
-    if (m) return { name: m[1], kind: "class", parent, isContainer: true, scopeOnly: false, singleStmt: false };
-    m = DRIFT_JS_TYPE_RE.exec(trimmed);
-    if (m) {
-      const isNs = m[1] === "namespace";
-      return { name: m[2], kind: m[1], parent, isContainer: isNs, scopeOnly: false, singleStmt: m[1] === "type" || m[1] === "interface" };
-    }
-    if (topContainer && topContainer.kind === "class" && depthBefore === topContainer.bodyDepth) {
-      m = DRIFT_JS_METHOD_RE.exec(trimmed);
-      if (m && !DRIFT_CONTROL_FLOW.has(m[1])) {
-        return { name: m[1], kind: "method", parent: topContainer.name, isContainer: false, scopeOnly: false, singleStmt: false };
-      }
-    }
-    return null;
-  }
-
-  if (ext === ".go") {
-    let m = DRIFT_GO_FUNC_RE.exec(trimmed);
-    if (m) return { name: m[2], kind: "function", parent: m[1] || undefined, isContainer: false, scopeOnly: false, singleStmt: false };
-    m = DRIFT_GO_TYPE_RE.exec(trimmed);
-    if (m) return { name: m[1], kind: "type", parent: undefined, isContainer: true, scopeOnly: false, singleStmt: false };
-    return null;
-  }
-
-  if (ext === ".rs") {
-    let m = DRIFT_RS_FN_RE.exec(trimmed);
-    if (m) return { name: m[1], kind: "function", parent, isContainer: false, scopeOnly: false, singleStmt: false };
-    m = DRIFT_RS_TYPE_RE.exec(trimmed);
-    if (m) return { name: m[1], kind: "type", parent, isContainer: true, scopeOnly: false, singleStmt: false };
-    m = DRIFT_RS_IMPL_RE.exec(trimmed);
-    if (m) return { name: m[1], kind: "impl", parent: undefined, isContainer: true, scopeOnly: true, singleStmt: false };
-    return null;
-  }
-
-  if (ext === ".sh" || ext === ".bash") {
-    const m = DRIFT_SH_FUNC_RE.exec(trimmed);
-    if (m) return { name: m[1] || m[2], kind: "function", parent: undefined, isContainer: false, scopeOnly: false, singleStmt: false };
-    return null;
-  }
-
-  if (DRIFT_CPP_JAVA_EXTS.has(ext)) {
-    let m = DRIFT_JAVA_TYPE_RE.exec(trimmed);
-    if (m) return { name: m[1], kind: "class", parent, isContainer: true, scopeOnly: false, singleStmt: false };
-    m = DRIFT_JAVA_FUNC_RE.exec(trimmed);
-    if (m && !DRIFT_CONTROL_FLOW.has(m[1]) && !trimmed.endsWith(";")) {
-      return { name: m[1], kind: "function", parent, isContainer: false, scopeOnly: false, singleStmt: false };
-    }
-  }
-  return null;
-}
-
-/** Deterministic AST-free symbol boundary extractor matching tools/check_record_drift.py. */
-function extractSymbolSpansForDrift(relPath: string, text: string): DriftSymbolSpan[] {
-  const norm = text.replace(LINE_BREAKS, "\n");
-  const lines = norm.split("\n");
-  const ext = posix.extname(relPath).toLowerCase();
-  if (ext === ".py") return extractPythonDriftSpans(lines);
-
-  const scanned = scanBraceCodeLines(lines, ext === ".sh" || ext === ".bash");
-  const symbols: DriftSymbolSpan[] = [];
-  const scopeStack: BraceScopeFrame[] = [];
-  let pending: { entry: DriftSymbolSpan; baseDepth: number; isContainer: boolean; singleStmt: boolean } | null = null;
-
-  for (let idx = 0; idx < scanned.length; idx++) {
-    const ln = idx + 1;
-    const { code, depthBefore, depthAfter } = scanned[idx];
-    const trimmed = code.trim();
-
-    while (scopeStack.length > 0 && depthAfter <= scopeStack[scopeStack.length - 1].closeDepth) {
-      const top = scopeStack.pop()!;
-      top.entry.end = ln;
-    }
-
-    if (pending !== null) {
-      if (pending.singleStmt && code.includes(";") && !code.includes("{")) {
-        pending.entry.end = ln;
-        pending = null;
-        continue;
-      }
-      if (code.includes("{")) {
-        if (depthAfter <= pending.baseDepth) {
-          pending.entry.end = ln;
-        } else {
-          scopeStack.push({
-            name: pending.entry.name,
-            kind: pending.entry.kind,
-            isContainer: pending.isContainer,
-            closeDepth: pending.baseDepth,
-            bodyDepth: pending.baseDepth + 1,
-            entry: pending.entry,
-          });
-        }
-        pending = null;
-        continue;
-      }
-      if (ln - pending.entry.start > 12) pending = null;
-    }
-
-    const decl = matchBraceDecl(ext, trimmed, depthBefore, scopeStack);
-    if (!decl) continue;
-    const entry: DriftSymbolSpan = {
-      name: decl.name,
-      kind: decl.kind,
-      parent: decl.parent,
-      start: ln,
-      end: ln,
-      scopeOnly: decl.scopeOnly,
-    };
-    if (!decl.scopeOnly) symbols.push(entry);
-    if (decl.singleStmt && code.includes(";") && !code.includes("{")) {
-      entry.end = ln;
-    } else if (code.includes("{")) {
-      if (depthAfter <= depthBefore) {
-        entry.end = ln;
-      } else {
-        scopeStack.push({
-          name: decl.name,
-          kind: decl.kind,
-          isContainer: decl.isContainer,
-          closeDepth: depthBefore,
-          bodyDepth: depthBefore + 1,
-          entry,
-        });
-      }
-    } else {
-      pending = {
-        entry,
-        baseDepth: depthBefore,
-        isContainer: decl.isContainer,
-        singleStmt: decl.singleStmt,
-      };
-    }
-  }
-
-  const eofLine = lines.length;
-  while (scopeStack.length > 0) {
-    const top = scopeStack.pop()!;
-    top.entry.end = Math.max(top.entry.start, eofLine);
-  }
-  return symbols;
-}
-
-function resolveSymbolHashForDrift(relPath: string, text: string, symbolQuery: string, length = 12) {
-  const target = symbolQuery.trim();
-  if (!target) throw new SymbolResolutionError("invalid_symbol", `Empty code_ref symbol for ${relPath}`);
-  const spans = extractSymbolSpansForDrift(relPath, text);
-  let matches: DriftSymbolSpan[];
-  const dotIdx = target.lastIndexOf(".");
-  if (dotIdx !== -1) {
-    const parentName = target.slice(0, dotIdx);
-    const memberName = target.slice(dotIdx + 1);
-    matches = spans.filter(s => s.name === memberName && s.parent === parentName);
-  } else {
-    matches = spans.filter(s => s.name === target);
-  }
-  if (matches.length === 0) {
-    throw new SymbolResolutionError("missing_symbol", `code_ref symbol not found: ${relPath}#${target}`);
-  }
-  if (matches.length > 1) {
-    throw new SymbolResolutionError(
-      "ambiguous_symbol",
-      `ambiguous code_ref symbol ${relPath}#${target} (${matches.length} matches; qualify as Parent.symbol)`,
-    );
-  }
-  const sym = matches[0];
-  const normLines = text.replace(LINE_BREAKS, "\n").split("\n");
-  const sliceText = normLines.slice(sym.start - 1, sym.end).join("\n");
-  return {
-    hash: sha256(sliceText).slice(0, length),
-    start: sym.start,
-    end: sym.end,
-    kind: sym.kind,
-    parent: sym.parent,
-  };
-}
-
 interface DriftProposalChange {
   path: string;
   symbol?: string;
@@ -1069,8 +646,7 @@ function checkRecordStaleness(
       let spanParent: string | undefined;
       if (symName !== undefined) {
         try {
-          const codeText = readFileSync(abs, "utf8");
-          const resolved = resolveSymbolHashForDrift(p, codeText, symName, reqLen);
+          const resolved = resolveSymbolPin(p, readFileSync(abs), symName, reqLen);
           actual = resolved.hash;
           spanStart = resolved.start;
           spanEnd = resolved.end;
@@ -1604,14 +1180,12 @@ function writeDriftProposalFile(realRoot: string, proposalPathStr: string, propo
         break;
       }
     }
+    // Compared case-insensitively: on macOS and Windows, "project.md" is PROJECT.md.
+    const low = relOutRaw.toLowerCase();
     if (
-      relOutRaw === "" ||
-      relOutRaw === "." ||
-      relOutRaw === "PROJECT.md" ||
-      relOutRaw === "knowledge-project.json" ||
-      relOutRaw.startsWith("docs/project/") ||
-      relOutRaw === ".git" ||
-      relOutRaw.startsWith(".git/")
+      ["", ".", "project.md", "knowledge-project.json", "docs/project", ".git"].includes(low) ||
+      low.startsWith("docs/project/") ||
+      low.startsWith(".git/")
     ) {
       throw new Error(`Proposal must not overwrite canonical records, catalog, or .git: ${proposalPathStr}`);
     }
@@ -2484,7 +2058,13 @@ export async function buildProjectContext(
     if (outlines.length >= maxOutlines || usedOutlineChars >= maxOutlineChars) continue;
     const startLine = ref.startLine ?? 1;
     const endLine = ref.endLine ?? lines.length;
-    const inner = extractSymbolSpansForDrift(ref.path, lines.join("\n"))
+    let pinnable: PinSymbol[] = [];
+    try {
+      pinnable = listPinSymbols(ref.path, lines.join("\n"));
+    } catch {
+      // No parser verdict: the preview goes out without inner symbols.
+    }
+    const inner = pinnable
       .filter(s => !s.parent)
       .slice(0, 10)
       .map(s => ({ symbol: s.name, kind: s.kind, start: s.start, end: s.end }));

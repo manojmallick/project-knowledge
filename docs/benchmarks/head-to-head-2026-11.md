@@ -6,6 +6,8 @@ Controlled comparison of `pk-mcp` (`v0.1.1` on the `hardening` branch) against *
 > **Methodological Disclosure — Scoring & Token Comparisons Are Indicative Only:**
 > Each tool was driven and scored differently (`pk-mcp` single-call bounded `get_project_context` responses; `Serena` multi-call LSP `find_symbol` / `find_referencing_symbols` + regex fallback; `claude-context-core` top-10 RRF code chunks truncated at `5000` chars; `Aider RepoMap` signature outlines only; `Search + Read` 60-line grep slices; and **Whole-Catalog Size Calculation** via `ceil(bytes / 4)` without invoking the `repomix` tool). Because payload formats, call counts, and token estimation rules differ per harness, **token comparisons against `Serena` and `claude-context-core` are indicative only**.
 
+**Raw result files:** [head-to-head-2026-11-raw/](head-to-head-2026-11-raw/README.md). Checked against them on 2026-11-30: summary rows, and the per-case tables in 3.3, 3.4, 4.4 and 5.2. Two Aider `2,048` cells were corrected to match (`FASTAPI-ROUTER` in 3.4 from `F` to `P`, `PARA-FLASK-DEBUG` in 4.4 from `F` to `X`); no summary row changed. Latency figures and the failure-by-case lists in section 6 were not re-checked.
+
 **Suites covered:**
 - **Set 1 (24 symbol/component lookup queries):** [`packages/mcp-server/bench/external-repos.json`](../../packages/mcp-server/bench/external-repos.json) — reported **BEFORE** and **AFTER** correcting three verified fixture errors against the pinned commits.
 - **Set 2 (20 harder queries: 10 caller queries + 10 zero-word-overlap paraphrases):** [`packages/mcp-server/bench/external-set2.json`](../../packages/mcp-server/bench/external-set2.json) — split into `callers (10)` and `paraphrases (10)`. Note: `pk-mcp` numbers in §3–§4 reflect the pre-Part-B `hardening` baseline (`9a42bf5`/`03874a4`); **Serena** caller rows are shown both **BEFORE** and **AFTER** fixing an evaluation bug in [`bench/competitors/serena-mcp.mjs`](../../packages/mcp-server/bench/competitors/serena-mcp.mjs) that previously understated Serena.
@@ -96,7 +98,7 @@ Checking whether the `serena-mcp.mjs` `name_path` fix affected Set 1 AFTER: re-r
 | `FLASK-JSON` | `F(498)` | `F(386)` | `F(5977)` | `X(3631)` | `X(2118)` | `X(780)` | `F(1424)` |
 | `FLASK-CTX` | `F(2766)` | `F(2839)` | `F(5870)` | `P(3826)` | `P(2109)` | `P(953)` | `P(1660)` |
 | `FASTAPI-APP` | `F(459)` | `F(1233)` | `F(6498)` | `F(3438)` | `F(1745)` | `F(926)` | `F(1761)` |
-| `FASTAPI-ROUTER` | `F(3305)` | `F(3062)` | `P(6589)` | `P(3566)` | `F(1728)` | `P(991)` | `X(1351)` |
+| `FASTAPI-ROUTER` | `F(3305)` | `F(3062)` | `P(6589)` | `P(3566)` | `P(1728)` | `P(991)` | `X(1351)` |
 | `FASTAPI-DEPENDS` | `F(2475)` | `F(1919)` | `P(6169)` | `F(3438)` | `P(1745)` | `X(926)` | `P(1587)` |
 | `GIN-ENGINE` | `P(2524)` | `P(1980)` | `P(5913)` | `P(3741)` | `P(1767)` | `P(904)` | `P(1499)` |
 | `GIN-CONTEXT` | `P(905)` | `P(2104)` | `P(6338)` | `P(2989)` | `P(1833)` | `P(825)` | `P(1522)` |
@@ -172,7 +174,7 @@ Checking whether the `serena-mcp.mjs` `name_path` fix affected Set 1 AFTER: re-r
 | `PARA-HONO-ETAG` | paraphrase | `X(1612)` | `X(39)` | `X(5917)` | `X(3327)` | `X(1608)` | `X(796)` | `X(1387)` |
 | `CALL-FLASK-SPLITBP` | caller | `X(200)` | `F(369)` | `F(6033)` | `P(3327)` | `P(1728)` | `X(958)` | `X(1595)` |
 | `CALL-FLASK-DEBUG` | caller | `X(223)` | `P(624)` *(3/4; BEFORE 2/4)* | `P(5801)` | `P(3943)` | `X(2112)` | `X(979)` | `X(1547)` |
-| `PARA-FLASK-DEBUG` | paraphrase | `X(2754)` | `X(823)` | `X(6475)` | `F(3631)` | `F(2118)` | `X(780)` | `X(1890)` |
+| `PARA-FLASK-DEBUG` | paraphrase | `X(2754)` | `X(823)` | `X(6475)` | `F(3631)` | `X(2118)` | `X(780)` | `X(1890)` |
 | `CALL-FASTAPI-OPID` | caller | `F(680)` | `F(179)` | `X(6579)` | `X(3438)` | `X(1745)` | `X(926)` | `X(1077)` |
 | `CALL-FASTAPI-STATUS` | caller | `X(285)` | `F(687)` | `F(6159)` | `P(3624)` | `X(2124)` | `X(1018)` | `P(1445)` |
 | `PARA-FASTAPI-AUTH` | paraphrase | `X(624)` | `X(1667)` | `X(5864)` | `F(3438)` | `X(1745)` | `X(926)` | `X(1707)` |

@@ -1,0 +1,60 @@
+[
+  {
+    "repo": "fastapi",
+    "id": "FASTAPI-APP",
+    "status": "full",
+    "outTok": 6498,
+    "ms": 62.9,
+    "indexMs": 199869,
+    "indexedFiles": 54,
+    "totalChunks": 407,
+    "matchedCount": 1,
+    "totalReq": 1,
+    "matchedSyms": [
+      "FastAPI"
+    ],
+    "missedSyms": [],
+    "matchedPaths": [],
+    "missedPaths": []
+  },
+  {
+    "repo": "fastapi",
+    "id": "FASTAPI-ROUTER",
+    "status": "partial",
+    "outTok": 6589,
+    "ms": 51.3,
+    "indexMs": 199869,
+    "indexedFiles": 54,
+    "totalChunks": 407,
+    "matchedCount": 1,
+    "totalReq": 2,
+    "matchedSyms": [
+      "APIRouter"
+    ],
+    "missedSyms": [
+      "APIRoute"
+    ],
+    "matchedPaths": [],
+    "missedPaths": []
+  },
+  {
+    "repo": "fastapi",
+    "id": "FASTAPI-DEPENDS",
+    "status": "partial",
+    "outTok": 6169,
+    "ms": 41.4,
+    "indexMs": 199869,
+    "indexedFiles": 54,
+    "totalChunks": 407,
+    "matchedCount": 1,
+    "totalReq": 2,
+    "matchedSyms": [
+      "Depends"
+    ],
+    "missedSyms": [
+      "Dependant"
+    ],
+    "matchedPaths": [],
+    "missedPaths": []
+  }
+]

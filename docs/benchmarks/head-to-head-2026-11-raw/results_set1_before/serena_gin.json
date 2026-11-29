@@ -1,0 +1,82 @@
+[
+  {
+    "repo": "gin",
+    "id": "GIN-ENGINE",
+    "status": "partial",
+    "outTok": 1980,
+    "ms": 8572.1,
+    "calls": 4,
+    "errorMsg": null,
+    "matchedCount": 3,
+    "totalReq": 4,
+    "matchedSyms": [
+      "Engine",
+      "ServeHTTP",
+      "New"
+    ],
+    "missedSyms": [
+      "Default"
+    ],
+    "matchedPaths": [],
+    "missedPaths": []
+  },
+  {
+    "repo": "gin",
+    "id": "GIN-CONTEXT",
+    "status": "partial",
+    "outTok": 2104,
+    "ms": 558.5,
+    "calls": 3,
+    "errorMsg": null,
+    "matchedCount": 3,
+    "totalReq": 4,
+    "matchedSyms": [
+      "Context",
+      "JSON",
+      "Bind"
+    ],
+    "missedSyms": [
+      "ShouldBind"
+    ],
+    "matchedPaths": [],
+    "missedPaths": []
+  },
+  {
+    "repo": "gin",
+    "id": "GIN-ROUTER",
+    "status": "full",
+    "outTok": 1470,
+    "ms": 473.4,
+    "calls": 3,
+    "errorMsg": null,
+    "matchedCount": 3,
+    "totalReq": 3,
+    "matchedSyms": [
+      "RouterGroup",
+      "Handle",
+      "addRoute"
+    ],
+    "missedSyms": [],
+    "matchedPaths": [],
+    "missedPaths": []
+  },
+  {
+    "repo": "gin",
+    "id": "GIN-RECOVERY",
+    "status": "partial",
+    "outTok": 96,
+    "ms": 154.5,
+    "calls": 1,
+    "errorMsg": null,
+    "matchedCount": 1,
+    "totalReq": 2,
+    "matchedSyms": [
+      "RecoveryWithWriter"
+    ],
+    "missedSyms": [
+      "Recovery"
+    ],
+    "matchedPaths": [],
+    "missedPaths": []
+  }
+]

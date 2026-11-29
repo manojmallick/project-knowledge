@@ -47,6 +47,8 @@ Reads an exact bounded line range from a catalogued file (`<= 1 MiB` and `<= 16 
 | `.rs` | `web-tree-sitter` (`tree-sitter-rust.wasm`) | Functions, structs, enums, traits and their method signatures, `impl`/trait methods with `parent` |
 | `.java` | `web-tree-sitter` (`tree-sitter-java.wasm`) | Classes, interfaces, records, enums, annotation types, constructors (incl. compact), methods with enclosing `parent` |
 | `.c`, `.h`, `.cpp` | `web-tree-sitter` (`tree-sitter-c.wasm`, `tree-sitter-cpp.wasm`) | Function definitions incl. pointer/reference returns, structs, enums, C typedefs, C++ classes and in-class methods with `parent`; prototypes without a body and macros are not listed |
-| `.sh`, `.bash` | `web-tree-sitter` (`tree-sitter-bash.wasm`) | Shell function definitions |
+| `.sh`, `.bash` | `web-tree-sitter` (`tree-sitter-bash.wasm`), or a line-based extractor | Shell function definitions. Scripts with a heredoc or `case` use the line-based extractor (the grammar crashes on them) |
 
 Note: Call extraction for Tree-sitter languages uses identifier-before-`(` text scanning rather than type-checked call resolution, and caller matching in `get_project_context` / `pk-mcp refs` is name-based rather than type-resolved (so it can list a same-named function or method from another class or type).
+
+**Parser failures.** A grammar that throws on a file never takes the server down: that parser instance is discarded, the file is listed under `skippedFiles` with the reason (shell files fall back to the line-based extractor instead), and the file is not retried until it changes. After 20 failures a grammar is switched off for the rest of the process and its remaining files are skipped the same way.

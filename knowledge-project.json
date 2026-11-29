@@ -8,7 +8,9 @@
     "packages/mcp-server/src/ast.ts",
     "packages/mcp-server/src/cli.ts",
     "packages/mcp-server/src/index.ts",
-    "packages/mcp-server/src/records.ts"
+    "packages/mcp-server/src/pins.ts",
+    "packages/mcp-server/src/records.ts",
+    "packages/mcp-server/src/treesitter.ts"
   ],
   "records": [
     {
