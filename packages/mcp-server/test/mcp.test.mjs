@@ -1294,3 +1294,226 @@ test("Phase 2: UPPER_SNAKE const & Bash sibling calls, prose-to-UPPER/Pascal gua
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// ---------------------------------------------------------------------------
+// Hardening regression tests (independent review of 50bea9e)
+// ---------------------------------------------------------------------------
+
+const REPO_ROOT = resolve("../..");
+
+function materialiseConformanceCase(doc, c) {
+  const dir = mkdtempSync(join(tmpdir(), "mcp-conf-"));
+  const files = new Map([
+    [doc.codeFile.path, Buffer.from(doc.codeFile.content, "utf8")],
+    ["PROJECT.md", Buffer.from(doc.defaultProject, "utf8")],
+    ["knowledge-project.json", Buffer.from(JSON.stringify(c.catalog ?? doc.defaultCatalog), "utf8")],
+  ]);
+  for (const [rel, content] of Object.entries(c.files ?? {})) files.set(rel, Buffer.from(content, "utf8"));
+  for (const [rel, content] of Object.entries(c.filesBase64 ?? {})) files.set(rel, Buffer.from(content, "base64"));
+  for (const [rel, raw] of files) {
+    mkdirSync(resolve(dir, rel, ".."), { recursive: true });
+    writeFileSync(join(dir, rel), raw);
+  }
+  return dir;
+}
+
+function runCli(args, cwd) {
+  try {
+    return { code: 0, stdout: execFileSync("node", [CLI_DIST, ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }), stderr: "" };
+  } catch (err) {
+    return { code: err.status, stdout: String(err.stdout ?? ""), stderr: String(err.stderr ?? "") };
+  }
+}
+
+test("Hardening: shared drift conformance fixtures give the expected verdict (Node checker)", () => {
+  const doc = JSON.parse(readFileSync(join(REPO_ROOT, "tools/drift-conformance.json"), "utf8"));
+  assert.ok(doc.cases.length >= 70, "conformance corpus must not shrink");
+  const wrong = [];
+  for (const c of doc.cases) {
+    const dir = materialiseConformanceCase(doc, c);
+    try {
+      const report = checkRepoDrift(dir);
+      if (report.valid !== c.expectValid) wrong.push(`${c.name}: expected valid=${c.expectValid}, got ${report.valid}`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  assert.deepEqual(wrong, []);
+});
+
+test("Hardening: drift verdict ignores git state (warning only), rejects unknown flags and a missing root", () => {
+  const dir = mkdtempSync(join(tmpdir(), "mcp-dirty-"));
+  try {
+    mkdirSync(join(dir, "src"));
+    mkdirSync(join(dir, "docs/project/decisions"), { recursive: true });
+    writeFileSync(join(dir, "PROJECT.md"), "# P\n");
+    writeFileSync(join(dir, "knowledge-project.json"), JSON.stringify({ codeFiles: ["src/a.py"] }));
+    writeFileSync(join(dir, "src/a.py"), "x = 1\n");
+    const git = (...a) => execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...a], { cwd: dir, stdio: "pipe" });
+    const rec = join(dir, "docs/project/decisions/D-0001-x.md");
+    const pin = () => writeFileSync(rec, `---\ncode_refs:\n  - path: src/a.py\n    verified_hash: ${sha256(readFileSync(join(dir, "src/a.py"))).slice(0, 12)}\n---\n# D\n`);
+    pin();
+    git("init", "-q", ".");
+    git("add", "-A");
+    git("commit", "-qm", "init");
+    writeFileSync(join(dir, "src/a.py"), "x = 2\n");
+    pin(); // hash is correct for the uncommitted content
+    const report = checkRepoDrift(dir);
+    assert.equal(report.valid, true, "a correct hash must pass before the change is committed");
+    assert.ok(report.warnings?.some(w => w.reasons.some(r => r.includes("uncommitted change"))), "uncommitted edits are reported as warnings");
+
+    writeFileSync(join(dir, "src/a.py"), "x = 3\n"); // now the pinned hash is wrong
+    assert.equal(runCli(["drift", "--root", dir, "--strict"]).code, 1);
+    for (const typo of ["--strcit", "-strict", "--Strict"]) {
+      const res = runCli(["drift", "--root", dir, typo]);
+      assert.equal(res.code, 1, `misspelled ${typo} must not exit 0 on a stale project`);
+      assert.match(res.stderr, /Unknown option/);
+    }
+    assert.equal(runCli(["drift", "--root", join(dir, "nope"), "--strict"]).code, 1);
+    assert.equal(runCli(["context", "--project", dir, "--query", "x", "--budget", "abc"]).code, 1);
+    assert.equal(runCli(["outline", "src/a.py", "--project", dir, "--limit", "-1"]).code, 1);
+    assert.equal(runCli(["range", "src/a.py", "0x1", "1", "--project", dir]).code, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Hardening: tools reject wrong argument types and never echo absolute paths", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mcp-args-"));
+  try {
+    mkdirSync(join(dir, "src"));
+    writeFileSync(join(dir, "PROJECT.md"), "# P\n");
+    writeFileSync(join(dir, "knowledge-project.json"), JSON.stringify({ codeFiles: ["src/a.ts", "src/gone.ts"] }));
+    writeFileSync(join(dir, "src/a.ts"), "export function a() { return 1; }\n");
+    const bad = [
+      { name: "get_project_context", arguments: { query: 123 } },
+      { name: "get_project_context", arguments: { query: "a", budget: "100" } },
+      { name: "get_project_context", arguments: { query: "a", budget: 0 } },
+      { name: "get_project_context", arguments: { query: "a", dedup: "true" } },
+      { name: "get_file_outline", arguments: { path: ["src/a.ts"] } },
+      { name: "get_file_outline", arguments: { path: "src/a.ts", limit: 0.5 } },
+      { name: "get_file_outline", arguments: { path: "src/a.ts", limit: "2" } },
+      { name: "get_file_outline", arguments: { path: "src/a.ts", offset: -1 } },
+      { name: "get_file_outline", arguments: { path: "src/a.ts", includeCalls: 1 } },
+      { name: "read_code_range", arguments: { path: 5, start: 1, end: 1 } },
+      { name: "read_code_range", arguments: { path: "src/gone.ts", start: 1, end: 1 } },
+      { name: "get_file_outline", arguments: { path: "src/gone.ts" } },
+    ];
+    const good = [
+      { name: "get_project_context", arguments: { query: "a", budget: 500, dedup: false } },
+      { name: "get_file_outline", arguments: { path: "src/a.ts", limit: 100000, offset: 0, includeCalls: true } },
+    ];
+    const res = await runMcpSession(dir, [...bad, ...good]);
+    const results = res.slice(2);
+    bad.forEach((call, i) => {
+      assert.equal(results[i].result.isError, true, `must be rejected: ${JSON.stringify(call)}`);
+      assert.ok(!results[i].result.content[0].text.includes(dir), `error must not contain the absolute project path: ${results[i].result.content[0].text}`);
+    });
+    good.forEach((call, i) => assert.ok(!results[bad.length + i].result.isError, `must be accepted: ${JSON.stringify(call)}`));
+
+    for (const catalog of ['{"codeFiles":"src/a.ts"}', '{"codeFiles":[1,null]}', '{"records":5}', "[]", "{broken"]) {
+      writeFileSync(join(dir, "knowledge-project.json"), catalog);
+      const [, , ctx, range] = await runMcpSession(dir, [
+        { name: "get_project_context", arguments: { query: "anything here" } },
+        { name: "read_code_range", arguments: { path: "PROJECT.md", start: 1, end: 1 } },
+      ]);
+      for (const r of [ctx, range]) {
+        assert.equal(r.result.isError, true);
+        assert.match(r.result.content[0].text, /^knowledge-project\.json/, `catalog ${catalog} must give a clear message, got: ${r.result.content[0].text}`);
+      }
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Hardening: budget bounds records + code + outlines together", async () => {
+  const { buildProjectContext } = await import("../dist/records.js");
+  for (const query of ["How does checkRepoDrift decide a record is stale?", "buildProjectContext", "What is the project scope?"]) {
+    for (const budget of [500, 1000, 2000, 4000]) {
+      const out = await buildProjectContext(REPO_ROOT, query, budget);
+      const tokens = Math.ceil(JSON.stringify(out).length / 4);
+      assert.ok(tokens <= budget, `"${query}" at budget ${budget} returned ~${tokens} tokens`);
+      if (budget >= 2000) assert.ok(out.sources.length >= 1 && (out.code.length > 0 || out.outlines?.length > 0 || out.task === "facts"), "a normal budget still returns code or an outline");
+    }
+  }
+  await assert.rejects(() => buildProjectContext(REPO_ROOT, "x", Number.NaN), /budget/);
+  await assert.rejects(() => buildProjectContext(REPO_ROOT, "x", -5), /budget/);
+});
+
+test("Hardening: outlines cover enums, accessors, pointer returns, in-class methods and one-line containers", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mcp-outline-"));
+  try {
+    mkdirSync(join(dir, "src"));
+    const files = {
+      "src/t.ts": [
+        "export enum Color { Red, Green }",
+        "export class Shop {",
+        "  constructor(private n: number) {}",
+        "  get size(): number { return this.n; }",
+        "  set size(v: number) { this.n = v; }",
+        "  handler = () => { return 1; };",
+        "  static make(): Shop { return new Shop(1); }",
+        "  #priv() { return 3; }",
+        "}",
+        "export default function () { return 1; }",
+        "export namespace NS { export function inner() { return 1; } }",
+        "export abstract class A { abstract m(): void; }",
+      ].join("\n") + "\n",
+      "src/J.java": "class Shop {\n    interface Api { void call(); }\n    enum Color { RED; Color pick() { return RED; } }\n    record Point(int x, int y) {\n        Point { if (x < 0) throw new IllegalArgumentException(); }\n    }\n    @interface Marker {}\n}\n",
+      "src/p.py": "import functools\n\n@functools.cache\ndef decorated(x):\n    return x\n\nclass Outer:\n    async def amethod(self):\n        def local():\n            pass\n        return local\n",
+      "src/r.rs": "pub enum Color { Red }\npub trait Api { fn sig(&self); fn dflt(&self) {} }\nimpl Shop { pub fn new() -> Self { Shop {} } }\n",
+      "src/c.c": "struct point { int x; };\ntypedef struct { int y; } anon_t;\nenum color { RED };\nchar *name(void) { return \"x\"; }\nint **matrix(void) { return 0; }\nint use(struct point *p) { return p->x; }\n",
+      "src/cc.cpp": "class Shop {\npublic:\n  ~Shop() {}\n  int total() const { return 1; }\n  bool operator==(const Shop& o) const { return true; }\n};\nstruct Pod { int x; };\nint* ptr() { return nullptr; }\nenum class Color { Red };\n",
+    };
+    for (const [rel, text] of Object.entries(files)) writeFileSync(join(dir, rel), text);
+    writeFileSync(join(dir, "PROJECT.md"), "# P\n");
+    writeFileSync(join(dir, "knowledge-project.json"), JSON.stringify({ codeFiles: Object.keys(files) }));
+    const res = await runMcpSession(dir, Object.keys(files).map(path => ({ name: "get_file_outline", arguments: { path } })));
+    const outlines = Object.fromEntries(Object.keys(files).map((rel, i) => [rel, JSON.parse(res[2 + i].result.content[0].text).symbols]));
+    const has = (rel, kind, symbol, parent) =>
+      assert.ok(
+        outlines[rel].some(s => s.kind === kind && s.symbol === symbol && (parent === undefined ? true : s.parent === parent)),
+        `${rel}: expected ${kind} ${symbol}${parent ? ` with parent ${parent}` : ""}; got ${JSON.stringify(outlines[rel].map(s => [s.kind, s.symbol, s.parent]))}`,
+      );
+    has("src/t.ts", "enum", "Color");
+    has("src/t.ts", "constructor", "constructor", "Shop");
+    has("src/t.ts", "getter", "size", "Shop");
+    has("src/t.ts", "setter", "size", "Shop");
+    has("src/t.ts", "method", "handler", "Shop");
+    has("src/t.ts", "method", "#priv", "Shop");
+    has("src/t.ts", "function", "default");
+    has("src/t.ts", "namespace", "NS");
+    has("src/t.ts", "function", "inner");
+    has("src/t.ts", "method", "m", "A");
+    has("src/J.java", "method", "call", "Api");
+    has("src/J.java", "method", "pick", "Color");
+    has("src/J.java", "constructor", "Point", "Point");
+    has("src/J.java", "annotation", "Marker");
+    has("src/p.py", "function", "local", "amethod");
+    assert.equal(outlines["src/p.py"].find(s => s.symbol === "decorated").start, 3, "a decorated function starts at its decorator");
+    has("src/r.rs", "enum", "Color");
+    has("src/r.rs", "function", "sig", "Api");
+    has("src/r.rs", "function", "new", "Shop");
+    has("src/c.c", "function", "name");
+    has("src/c.c", "function", "matrix");
+    has("src/c.c", "enum", "color");
+    has("src/c.c", "typedef", "anon_t");
+    assert.equal(outlines["src/c.c"].filter(s => s.symbol === "point").length, 1, "a struct is listed once, where it is defined, not at each use");
+    has("src/cc.cpp", "method", "total", "Shop");
+    has("src/cc.cpp", "method", "~Shop", "Shop");
+    has("src/cc.cpp", "method", "operator==", "Shop");
+    has("src/cc.cpp", "struct", "Pod");
+    has("src/cc.cpp", "function", "ptr");
+    has("src/cc.cpp", "enum", "Color");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Hardening: docs site only loads listed pages and server instructions do not push dedup", async () => {
+  const html = readFileSync(join(REPO_ROOT, "docs/index.html"), "utf8");
+  assert.match(html, /PAGES\.some\(p => p\.path === page\)/, "the route must be checked against the PAGES allow-list before fetch");
+  const [init] = await runMcpSession(QUICKSTART_DIR, []);
+  assert.doesNotMatch(init.result.instructions, /dedup=true on repeats/);
+});

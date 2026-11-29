@@ -193,7 +193,9 @@ const TS_LANG_SPECS: Record<string, TreeSitterSpec> = {
     wasm: "tree-sitter-rust.wasm",
     query: `
       (function_item name: (identifier) @name) @def.function
+      (function_signature_item name: (identifier) @name) @def.function
       (struct_item name: (type_identifier) @name) @def.struct
+      (enum_item name: (type_identifier) @name) @def.enum
       (trait_item name: (type_identifier) @name) @def.trait
       (impl_item type: (_) @name) @def.impl
     `,
@@ -206,21 +208,31 @@ const TS_LANG_SPECS: Record<string, TreeSitterSpec> = {
       (class_declaration name: (identifier) @name) @def.class
       (interface_declaration name: (identifier) @name) @def.interface
       (record_declaration name: (identifier) @name) @def.record
+      (compact_constructor_declaration name: (identifier) @name) @def.constructor
       (enum_declaration name: (identifier) @name) @def.enum
+      (annotation_type_declaration name: (identifier) @name) @def.annotation
     `,
   },
   ".c": {
     wasm: "tree-sitter-c.wasm",
     query: `
       (function_definition declarator: (function_declarator declarator: (identifier) @name)) @def.function
-      (struct_specifier name: (type_identifier) @name) @def.struct
+      (function_definition declarator: (pointer_declarator declarator: (function_declarator declarator: (identifier) @name))) @def.function
+      (function_definition declarator: (pointer_declarator declarator: (pointer_declarator declarator: (function_declarator declarator: (identifier) @name)))) @def.function
+      (struct_specifier name: (type_identifier) @name body: (field_declaration_list)) @def.struct
+      (enum_specifier name: (type_identifier) @name body: (enumerator_list)) @def.enum
+      (type_definition declarator: (type_identifier) @name) @def.typedef
     `,
   },
   ".h": {
     wasm: "tree-sitter-c.wasm",
     query: `
       (function_definition declarator: (function_declarator declarator: (identifier) @name)) @def.function
-      (struct_specifier name: (type_identifier) @name) @def.struct
+      (function_definition declarator: (pointer_declarator declarator: (function_declarator declarator: (identifier) @name))) @def.function
+      (function_definition declarator: (pointer_declarator declarator: (pointer_declarator declarator: (function_declarator declarator: (identifier) @name)))) @def.function
+      (struct_specifier name: (type_identifier) @name body: (field_declaration_list)) @def.struct
+      (enum_specifier name: (type_identifier) @name body: (enumerator_list)) @def.enum
+      (type_definition declarator: (type_identifier) @name) @def.typedef
     `,
   },
   ".cpp": {
@@ -228,7 +240,16 @@ const TS_LANG_SPECS: Record<string, TreeSitterSpec> = {
     query: `
       (function_definition declarator: (function_declarator declarator: (identifier) @name)) @def.function
       (function_definition declarator: (function_declarator declarator: (qualified_identifier name: (identifier) @name))) @def.function
-      (class_specifier name: (type_identifier) @name) @def.class
+      (function_definition declarator: (pointer_declarator declarator: (function_declarator declarator: (identifier) @name))) @def.function
+      (function_definition declarator: (reference_declarator (function_declarator declarator: (identifier) @name))) @def.function
+      (function_definition declarator: (function_declarator declarator: (field_identifier) @name)) @def.method
+      (function_definition declarator: (pointer_declarator declarator: (function_declarator declarator: (field_identifier) @name))) @def.method
+      (function_definition declarator: (reference_declarator (function_declarator declarator: (field_identifier) @name))) @def.method
+      (function_definition declarator: (function_declarator declarator: (destructor_name) @name)) @def.method
+      (function_definition declarator: (function_declarator declarator: (operator_name) @name)) @def.method
+      (class_specifier name: (type_identifier) @name body: (field_declaration_list)) @def.class
+      (struct_specifier name: (type_identifier) @name body: (field_declaration_list)) @def.struct
+      (enum_specifier name: (type_identifier) @name body: (enumerator_list)) @def.enum
     `,
   },
   ".sh": {
@@ -286,16 +307,51 @@ function extractTsSymbols(filePath: string, text: string): SymbolEntry[] {
     let kind: string | undefined;
     let bodyNode: ts.Node | undefined;
 
-    if (ts.isFunctionDeclaration(node) && node.name && node.body) {
-      name = node.name.text;
+    const memberName = (n: ts.PropertyName | undefined): string | undefined => {
+      if (!n) return undefined;
+      if (ts.isIdentifier(n) || ts.isPrivateIdentifier(n)) return n.text;
+      if (ts.isStringLiteral(n) || ts.isNumericLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) return n.text;
+      return undefined; // computed names have no stable symbol
+    };
+    const isAbstract = (n: ts.Node): boolean =>
+      ts.canHaveModifiers(n) && (ts.getModifiers(n) ?? []).some(m => m.kind === ts.SyntaxKind.AbstractKeyword);
+    const isDefaultExport = (n: ts.Node): boolean =>
+      ts.canHaveModifiers(n) && (ts.getModifiers(n) ?? []).some(m => m.kind === ts.SyntaxKind.DefaultKeyword);
+
+    if (ts.isFunctionDeclaration(node) && node.body && (node.name || isDefaultExport(node))) {
+      name = node.name?.text ?? "default";
       kind = "function";
       bodyNode = node.body;
-    } else if (ts.isMethodDeclaration(node) && ts.isIdentifier(node.name) && node.body) {
-      name = node.name.text;
+    } else if (ts.isMethodDeclaration(node) && memberName(node.name) && (node.body || isAbstract(node))) {
+      name = memberName(node.name);
       kind = "method";
       bodyNode = node.body;
-    } else if (ts.isClassDeclaration(node) && node.name) {
+    } else if (ts.isConstructorDeclaration(node) && node.body && parentName) {
+      name = "constructor";
+      kind = "constructor";
+      bodyNode = node.body;
+    } else if ((ts.isGetAccessorDeclaration(node) || ts.isSetAccessorDeclaration(node)) && memberName(node.name) && node.body) {
+      name = memberName(node.name);
+      kind = ts.isGetAccessorDeclaration(node) ? "getter" : "setter";
+      bodyNode = node.body;
+    } else if (
+      ts.isPropertyDeclaration(node) &&
+      memberName(node.name) &&
+      node.initializer &&
+      (ts.isArrowFunction(node.initializer) || ts.isFunctionExpression(node.initializer))
+    ) {
+      name = memberName(node.name);
+      kind = "method";
+      bodyNode = node.initializer.body;
+    } else if (ts.isEnumDeclaration(node)) {
       name = node.name.text;
+      kind = "enum";
+    } else if (ts.isModuleDeclaration(node) && ts.isIdentifier(node.name) && node.body) {
+      name = node.name.text;
+      kind = "namespace";
+      bodyNode = node.body;
+    } else if (ts.isClassDeclaration(node) && (node.name || isDefaultExport(node))) {
+      name = node.name?.text ?? "default";
       kind = "class";
       bodyNode = node;
     } else if (ts.isInterfaceDeclaration(node)) {
@@ -359,9 +415,14 @@ function extractTsSymbols(filePath: string, text: string): SymbolEntry[] {
         start,
         end,
         ...(parentName ? { parent: parentName } : {}),
-        calls: bodyNode ? collectCalls(bodyNode) : [],
+        calls: bodyNode && kind !== "namespace" ? collectCalls(bodyNode) : [],
       });
-      if (bodyNode && (kind === "function" || kind === "class" || kind === "method")) {
+      if (bodyNode && kind === "namespace") {
+        // Namespace members stay searchable as top-level symbols; the namespace is their container only in the outline.
+        ts.forEachChild(bodyNode, child => visit(child, parentName));
+        return;
+      }
+      if (bodyNode && ["function", "class", "method", "constructor", "getter", "setter"].includes(kind)) {
         ts.forEachChild(bodyNode, child => visit(child, name));
         return;
       }
@@ -421,38 +482,55 @@ async function extractTreeSitterSymbols(ext: string, text: string): Promise<Symb
   const matches = query.matches(tree.rootNode);
   const symbols: SymbolEntry[] = [];
 
-  const containers: { symbol: string; start: number; end: number }[] = [];
+  // Containment is decided on byte offsets, not rows, so members of a one-line
+  // container (`interface Api { void call(); }`) get the right parent.
+  const containers: { symbol: string; from: number; to: number }[] = [];
+  const spans = new Map<SymbolEntry, { from: number; to: number }>();
+  const seen = new Set<string>();
+  const containerKinds: Record<string, string[]> = {
+    ".py": ["class", "function"],
+    ".java": ["class", "interface", "record", "enum", "annotation"],
+    ".rs": ["trait"],
+    ".cpp": ["class", "struct"],
+  };
   for (const m of matches) {
     const defCap = m.captures.find(c => c.name.startsWith("def."));
     const nameCap = m.captures.find(c => c.name === "name");
     if (!defCap || !nameCap) continue;
     const kind = defCap.name.slice("def.".length);
-    const start = defCap.node.startPosition.row + 1;
-    const end = defCap.node.endPosition.row + 1;
+    // Python decorators belong to the definition they decorate.
+    const rangeNode = ext === ".py" && defCap.node.parent?.type === "decorated_definition" ? defCap.node.parent : defCap.node;
+    const start = rangeNode.startPosition.row + 1;
+    const end = rangeNode.endPosition.row + 1;
+    const from = rangeNode.startIndex;
+    const to = rangeNode.endIndex;
     if (kind === "impl") {
       const cleanImpl = nameCap.node.text.replace(/<.*$/, "").trim();
-      containers.push({ symbol: cleanImpl, start, end });
+      containers.push({ symbol: cleanImpl, from, to });
       continue;
     }
-    if (kind === "class" && ext === ".py") {
-      containers.push({ symbol: nameCap.node.text, start, end });
+    const key = `${kind}:${nameCap.node.text}:${from}:${to}`;
+    if (seen.has(key)) continue; // overlapping query patterns
+    seen.add(key);
+    if ((containerKinds[ext] ?? []).includes(kind)) {
+      containers.push({ symbol: nameCap.node.text, from, to });
     }
-    if (ext === ".java" && (kind === "class" || kind === "interface" || kind === "record" || kind === "enum")) {
-      containers.push({ symbol: nameCap.node.text, start, end });
-    }
-    symbols.push({
+    const entry: SymbolEntry = {
       symbol: nameCap.node.text,
       kind,
       start,
       end,
       calls: extractCallsFromText(defCap.node.text, nameCap.node.text),
-    });
+    };
+    spans.set(entry, { from, to });
+    symbols.push(entry);
   }
   for (const sym of symbols) {
-    if (sym.kind !== "function" && !(ext === ".java" && (sym.kind === "method" || sym.kind === "constructor"))) continue;
+    if (sym.kind !== "function" && sym.kind !== "method" && sym.kind !== "constructor") continue;
+    const span = spans.get(sym)!;
     const enclosing = containers
-      .filter(c => sym.start > c.start && sym.end <= c.end && (c.symbol !== sym.symbol || sym.kind === "constructor"))
-      .sort((a, b) => (a.end - a.start) - (b.end - b.start))[0];
+      .filter(c => c.from <= span.from && span.to <= c.to && !(c.from === span.from && c.to === span.to))
+      .sort((a, b) => (a.to - a.from) - (b.to - b.from))[0];
     if (enclosing) sym.parent = enclosing.symbol;
   }
   query.delete();

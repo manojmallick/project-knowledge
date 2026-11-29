@@ -15,6 +15,8 @@ node packages/mcp-server/dist/cli.js range <path> <start> <end> [--project .]
 node packages/mcp-server/dist/cli.js drift [--root .] [--strict]
 ```
 
+Unknown options are an error (exit 1), so a misspelled `--strict` cannot pass silently. `--budget` and `--limit` must be positive numbers and `<start>`/`<end>` whole line numbers. `drift` reports uncommitted edits to referenced files under `warnings`; they do not change the verdict.
+
 ## Benchmarks (`packages/mcp-server/bench/`)
 - `node packages/mcp-server/bench/run.mjs --strict`: Runs offline MCP fixtures, polyglot AST checks, temp-dir drift sandboxes, and 1,000-file scale latency checks, exiting nonzero on any failure.
 - `node packages/mcp-server/bench/external.mjs`: Benchmarks against pinned GitHub repositories (real-world recall and vs-answer-file token counts).
@@ -33,16 +35,24 @@ python3 tools/maintain-project-records/scripts/project_records.py init --root . 
 ---
 
 ## `sync_catalog.py`
-Scans `sourceRoots` in `knowledge-project.json` (ignoring dot-directories and `node_modules`/`venv`/`dist`/`build` relative to the project root) and updates `codeFiles` in sorted order.
+Scans `sourceRoots` in `knowledge-project.json` (ignoring dot-directories and `node_modules`/`venv`/`dist`/`build` relative to the project root) and updates `codeFiles` in sorted order. `--root` defaults to the current directory.
 
 ```sh
-python3 tools/sync_catalog.py [--root .] [--max-files N]
+python3 tools/sync_catalog.py [--root .] [--max-files N] [--check] [--allow-empty]
 ```
+
+- Exits 2 without writing when `sourceRoots` is missing, not a list, empty, or names a directory that does not exist, is hidden or ignored, or lies outside the project.
+- Never empties a non-empty `codeFiles` list unless `--allow-empty` is given.
+- `--check` writes nothing and exits 1 when the catalog is out of date (used in CI).
 
 ---
 
 ## `check_record_drift.py`
-Checks frontmatter `code_refs` SHA-256 prefixes (inline JSON or YAML block list, minimum 8 hex chars) in `PROJECT.md`, `ARCHITECTURE.md`, and `docs/project/decisions/*.md`, rejecting path traversal and symlinks.
+Checks frontmatter `code_refs` SHA-256 prefixes (minimum 8 hex chars) in `PROJECT.md`, every `.md` file under `docs/project/`, the role paths named in `PROJECT.md`, and every `records[].path` in `knowledge-project.json`, rejecting path traversal and symlinks. Declared `evidence` files must exist. It fails closed: a `code_refs` line that is not valid frontmatter (indented, wrong case, before the opening `---`) is an error, not a skipped record, and a missing `--root` exits 2.
+
+Managed records (those validated by `project_records.py`) must use the inline JSON form, one value per line: `code_refs: [{"path": "src/a.py", "verified_hash": "0c2863d70c1f"}]`. The YAML block-list form is accepted only in unmanaged Markdown files. `--refresh` rewrites the list as inline JSON, keeps extra fields on each item and the file's line endings, and refuses without writing when anything is malformed or missing.
+
+Both this script and `pk-mcp drift` must give the verdicts recorded in `tools/drift-conformance.json`; add a case there before changing either parser.
 
 ```sh
 python3 tools/check_record_drift.py --root . --strict
@@ -55,5 +65,8 @@ python3 tools/check_record_drift.py --root . --refresh docs/project/decisions/D-
 Packages a stateless Goldfish audit prompt using `pk-mcp context`, `SCOPE.md`, and cited files. Never auto-accepts `status: "proposed"`.
 
 ```sh
-python3 tools/egm_review.py <spec.md> [--round 1] [--prior-findings round1.md] [--exec-cmd "<cmd>"] [--resolve findings.md]
+python3 tools/egm_review.py <spec.md> [--root .] [--query "<text>"] [--round 1] [--prior-findings round1.md] \
+  [--output packet.txt] [--exec-cmd "<cmd>"] [--findings-out findings.md] [--resolve findings.md]
 ```
+
+The spec may also be given as `--spec <spec.md>`. The recorded verdict is taken from the last `Goldfish Audit Findings` section of the findings; verdict lines inside code fences, block quotes or indented examples are ignored, and conflicting verdicts are recorded as `UNKNOWN`.

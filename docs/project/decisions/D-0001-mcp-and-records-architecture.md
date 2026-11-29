@@ -2,14 +2,14 @@
 schema: "project-records/v1"
 kind: "decision"
 id: "D-0001"
-updated: "2026-11-27"
+updated: "2026-11-28"
 status: "observed"
 decision_maker: "Manoj Mallick"
 basis: "observed_implementation"
 decided: "2026-11-25"
 recorded: "2026-11-25"
 evidence: ["docs/project/SCOPE.md"]
-code_refs: [{"path": "packages/mcp-server/src/cli.ts", "verified_hash": "72fbd18b5f8f"}, {"path": "tools/check_record_drift.py", "verified_hash": "c411ec266254"}]
+code_refs: [{"path": "packages/mcp-server/src/cli.ts", "verified_hash": "bc088273d93d"}, {"path": "tools/check_record_drift.py", "verified_hash": "e962426ebe5e"}]
 supersedes: []
 ---
 # D-0001 — MCP Server and Bounded Record Architecture

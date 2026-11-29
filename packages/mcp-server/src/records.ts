@@ -69,12 +69,21 @@ function resolveVerifiedLocalPath(root: string, relPath: string): { abs: string;
   const abs = resolve(realRoot, relPath);
   if (!abs.startsWith(realRoot + sep)) throw new Error(`Path escapes project root: ${relPath}`);
   let curr = realRoot;
+  let st: Stats | undefined;
   for (const part of relPath.split("/")) {
     curr = resolve(curr, part);
-    if (lstatSync(curr).isSymbolicLink()) throw new Error(`Symlink not supported: ${relPath}`);
+    try {
+      st = lstatSync(curr);
+    } catch (err) {
+      // Never echo the absolute path of the project back to the caller.
+      const code = (err as NodeJS.ErrnoException | undefined)?.code;
+      const wrapped = new Error(code === "ENOENT" || code === "ENOTDIR" ? `Missing file: ${relPath}` : `Unreadable file (${code ?? "error"}): ${relPath}`) as NodeJS.ErrnoException;
+      wrapped.code = code;
+      throw wrapped;
+    }
+    if (st.isSymbolicLink()) throw new Error(`Symlink not supported: ${relPath}`);
   }
-  const st = lstatSync(abs);
-  if (!st.isFile()) throw new Error(`Not a file: ${relPath}`);
+  if (!st || !st.isFile()) throw new Error(`Not a file: ${relPath}`);
   return { abs, st };
 }
 
@@ -90,14 +99,52 @@ export function safeLocalCodeFile(root: string, relPath: string): string {
   return abs;
 }
 
+export interface ProjectCatalog {
+  projectId?: string;
+  codeFiles?: string[];
+  records?: { path: string; topics?: string[] }[];
+  evidenceFiles?: string[];
+}
+
+/** Parse knowledge-project.json and reject wrong shapes with a clear message instead of a raw TypeError later. */
+export function parseCatalog(raw: string): ProjectCatalog {
+  let data: unknown;
+  try {
+    data = JSON.parse(raw);
+  } catch (err) {
+    throw new Error(`knowledge-project.json is not valid JSON: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    throw new Error("knowledge-project.json must be a JSON object");
+  }
+  const cat = data as Record<string, unknown>;
+  const isStringArray = (v: unknown): v is string[] => Array.isArray(v) && v.every(x => typeof x === "string");
+  if (cat.codeFiles !== undefined && !isStringArray(cat.codeFiles)) {
+    throw new Error("knowledge-project.json: codeFiles must be an array of strings");
+  }
+  if (cat.evidenceFiles !== undefined && !isStringArray(cat.evidenceFiles)) {
+    throw new Error("knowledge-project.json: evidenceFiles must be an array of strings");
+  }
+  if (cat.records !== undefined) {
+    const ok =
+      Array.isArray(cat.records) &&
+      cat.records.every(r => {
+        if (!r || typeof r !== "object" || Array.isArray(r)) return false;
+        const rec = r as Record<string, unknown>;
+        return typeof rec.path === "string" && (rec.topics === undefined || isStringArray(rec.topics));
+      });
+    if (!ok) throw new Error("knowledge-project.json: records must be an array of { path, topics? } objects");
+  }
+  if (cat.projectId !== undefined && typeof cat.projectId !== "string") {
+    throw new Error("knowledge-project.json: projectId must be a string");
+  }
+  return cat as ProjectCatalog;
+}
+
 export function resolveCatalogFile(root: string, relPath: string): string {
   const realRoot = realpathSync(root);
   const catalogPath = safeLocalFile(realRoot, "knowledge-project.json");
-  const catalog = JSON.parse(readFileSync(catalogPath, "utf8")) as {
-    codeFiles?: string[];
-    records?: { path: string }[];
-    evidenceFiles?: string[];
-  };
+  const catalog = parseCatalog(readFileSync(catalogPath, "utf8"));
   const codeSet = new Set<string>(catalog.codeFiles ?? []);
   const allowed = new Set<string>(["PROJECT.md", ...codeSet]);
   for (const r of catalog.records ?? []) {
@@ -106,7 +153,7 @@ export function resolveCatalogFile(root: string, relPath: string): string {
   for (const e of catalog.evidenceFiles ?? []) allowed.add(e);
   try {
     const entryFm = parseFrontmatter(readFileSync(safeLocalFile(realRoot, "PROJECT.md"), "utf8"));
-    for (const role of ["scope", "architecture", "roadmap", "decisions", "worklog"]) {
+    for (const role of RECORD_ROLES) {
       const p = entryFm[role];
       if (typeof p === "string") allowed.add(p);
     }
@@ -118,6 +165,8 @@ export function resolveCatalogFile(root: string, relPath: string): string {
   }
   return codeSet.has(relPath) ? safeLocalCodeFile(realRoot, relPath) : safeLocalFile(realRoot, relPath);
 }
+
+const RECORD_ROLES = ["scope", "architecture", "roadmap", "decisions", "worklog"] as const;
 
 function tokenize(text: string): Set<string> {
   return new Set(tokenizeText(text));
@@ -170,18 +219,45 @@ function stripYamlComment(raw: string): string {
   return raw;
 }
 
+// Shared record grammar. tools/check_record_drift.py implements the same rules and both are
+// exercised by tools/drift-conformance.json; change them together.
+const LINE_BREAKS = /\r\n?|\u0085|\u2028|\u2029/g;
+const FENCE_LINE = /^---(?:[ \t]+#.*|[ \t]*)$/;
+const CODE_REFS_KEY = /^(?:code_refs|"code_refs"|'code_refs')[ \t]*:/;
+// Looser on purpose: wrong case, indentation or a `? ` complex-key prefix is a near miss that must fail closed.
+const CODE_REFS_KEY_ANY_INDENT = /^[ \t]*(?:\?[ \t]+)?(?:code_refs|"code_refs"|'code_refs')[ \t]*(?::|$)/i;
+const BLANK_LINE = /^[ \t]*$/;
+
+/**
+ * True when a line that looks like a `code_refs:` key sits outside recognised frontmatter
+ * (and outside fenced code blocks). Such a record must fail closed instead of being skipped.
+ */
+function hasStrayCodeRefs(lines: string[]): boolean {
+  let fence: string | null = null;
+  for (const line of lines) {
+    const m = /^[ \t]*(```|~~~)/.exec(line);
+    if (m) {
+      if (fence === null) fence = m[1];
+      else if (fence === m[1]) fence = null;
+      continue;
+    }
+    if (fence === null && CODE_REFS_KEY_ANY_INDENT.test(line)) return true;
+  }
+  return false;
+}
+
 function extractFrontmatterLines(text: string): { status: "none" | "ok" | "malformed"; lines: string[] } {
-  let norm = text.replace(/\r\n/g, "\n");
+  let norm = text.replace(LINE_BREAKS, "\n");
   if (norm.startsWith("\uFEFF")) norm = norm.slice(1);
   const allLines = norm.split("\n");
   let idx = 0;
-  while (idx < allLines.length && !allLines[idx].trim()) idx++;
+  while (idx < allLines.length && BLANK_LINE.test(allLines[idx])) idx++;
   if (idx >= allLines.length) return { status: "none", lines: [] };
   const first = allLines[idx];
-  if (/^---[ \t]*$/.test(first)) {
+  if (FENCE_LINE.test(first)) {
     let closeIdx = -1;
     for (let j = idx + 1; j < allLines.length; j++) {
-      if (/^---[ \t]*$/.test(allLines[j])) {
+      if (FENCE_LINE.test(allLines[j])) {
         closeIdx = j;
         break;
       }
@@ -190,15 +266,20 @@ function extractFrontmatterLines(text: string): { status: "none" | "ok" | "malfo
     return { status: "ok", lines: allLines.slice(idx + 1, closeIdx) };
   }
   if (/^-{2,}[ \t]*$/.test(first)) return { status: "malformed", lines: [] };
+  // No recognised frontmatter: a stray `code_refs:` line means the author intended one.
+  if (hasStrayCodeRefs(allLines)) return { status: "malformed", lines: [] };
   return { status: "none", lines: [] };
 }
 
 function parseCodeRefsFromLines(fmLines: string[]): { kind: "none" | "empty" | "list" | "malformed"; items?: unknown[] } {
   const hits: number[] = [];
   for (let i = 0; i < fmLines.length; i++) {
-    if (/^(?:code_refs|"code_refs"|'code_refs')\s*:/.test(fmLines[i])) hits.push(i);
+    if (CODE_REFS_KEY.test(fmLines[i])) hits.push(i);
   }
-  if (hits.length === 0) return { kind: "none" };
+  if (hits.length === 0) {
+    // An indented or nested `code_refs:` would otherwise be skipped without a check.
+    return fmLines.some(l => CODE_REFS_KEY_ANY_INDENT.test(l)) ? { kind: "malformed" } : { kind: "none" };
+  }
   if (hits.length > 1) return { kind: "malformed" };
 
   const startIdx = hits[0];
@@ -288,6 +369,7 @@ function parseCodeRefsFromLines(fmLines: string[]): { kind: "none" | "empty" | "
     const attrMatch = /^[ \t]+(?:([A-Za-z0-9_.-]+)|"([A-Za-z0-9_.-]+)"|'([A-Za-z0-9_.-]+)')\s*:\s*(.*)$/.exec(line);
     if (attrMatch && current !== null) {
       const k = attrMatch[1] || attrMatch[2] || attrMatch[3];
+      if (Object.prototype.hasOwnProperty.call(current, k)) return { kind: "malformed" };
       current[k] = unquoteScalar(stripYamlComment(attrMatch[4]));
       continue;
     }
@@ -313,7 +395,7 @@ function parseFrontmatter(text: string): Record<string, unknown> {
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    if (/^(?:code_refs|"code_refs"|'code_refs')\s*:/.test(line)) continue;
+    if (CODE_REFS_KEY.test(line)) continue;
     const m = /^([a-z_]+):(?:\s*(.*))?$/.exec(line);
     if (!m) continue;
     const key = m[1];
@@ -505,12 +587,7 @@ function getPreparedCatalog(realRoot: string, catalogPath: string) {
   if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
     return cached;
   }
-  const rawCatalog = JSON.parse(readFileSync(catalogPath, "utf8")) as {
-    projectId?: string;
-    codeFiles?: string[];
-    records?: { path: string; topics?: string[] }[];
-    evidenceFiles?: string[];
-  };
+  const rawCatalog = parseCatalog(readFileSync(catalogPath, "utf8"));
   const dirSet = new Set<string>();
   const entries = (rawCatalog.codeFiles ?? []).map(rel => prepareCatalogEntry(realRoot, rel, dirSet));
   const prepared = { mtimeMs: st.mtimeMs, size: st.size, uniqueDirs: [...dirSet], entries, rawCatalog };
@@ -573,7 +650,7 @@ function collectRecordCandidates(realRoot: string): string[] {
         const childRel = `${relDir}/${ent.name}`;
         if (ent.isDirectory()) {
           walk(childAbs, childRel);
-        } else if (ent.name.endsWith(".md")) {
+        } else if (ent.name.toLowerCase().endsWith(".md")) {
           found.push(childRel);
         }
       }
@@ -589,15 +666,53 @@ function collectRecordCandidates(realRoot: string): string[] {
     }
     candidates.push(...found.sort());
   }
+  // Records that the server serves from outside docs/project/ must be checked too:
+  // PROJECT.md role paths and knowledge-project.json `records[].path`.
+  const extra: string[] = [];
+  try {
+    const entryFm = parseFrontmatter(readFileSync(safeLocalFile(realRoot, "PROJECT.md"), "utf8"));
+    for (const role of RECORD_ROLES) {
+      const p = entryFm[role];
+      if (typeof p === "string" && p.endsWith(".md")) extra.push(p);
+    }
+  } catch {
+    // PROJECT.md itself is already a candidate and reports its own problems.
+  }
+  if (existsSync(resolve(realRoot, "knowledge-project.json"))) {
+    // A broken catalog throws: the caller reports it and fails closed.
+    const catalog = parseCatalog(readFileSync(safeLocalFile(realRoot, "knowledge-project.json"), "utf8"));
+    for (const r of catalog.records ?? []) {
+      if (r.path.endsWith(".md")) extra.push(r.path);
+    }
+  }
+  const seen = new Set(candidates);
+  for (const p of extra.sort()) {
+    if (!seen.has(p)) {
+      seen.add(p);
+      candidates.push(p);
+    }
+  }
   return candidates;
 }
 
 export function checkRepoDrift(root: string) {
   const realRoot = realpathSync(root);
+  if (!statSync(realRoot).isDirectory()) throw new Error("Project root is not a directory");
   const dirty = gitDirtyFiles(realRoot);
-  const candidates = collectRecordCandidates(realRoot);
   const stale: { record: string; reasons: string[] }[] = [];
+  const warnings: { record: string; reasons: string[] }[] = [];
   let checked = 0;
+  let candidates: string[];
+  try {
+    candidates = collectRecordCandidates(realRoot);
+  } catch (err) {
+    return {
+      schema: "record-drift/v1",
+      valid: false,
+      checked: 0,
+      stale: [{ record: "knowledge-project.json", reasons: [err instanceof Error ? err.message : String(err)] }],
+    };
+  }
   for (const rel of candidates) {
     try {
       const abs = safeLocalFile(realRoot, rel);
@@ -605,13 +720,18 @@ export function checkRepoDrift(root: string) {
       const fm = parseFrontmatter(text);
       if (Array.isArray(fm.code_refs) || Array.isArray(fm.evidence) || fm.__malformedCodeRefs) checked++;
       const d = checkRecordStaleness(realRoot, text, dirty);
-      if (d.stale) stale.push({ record: rel, reasons: d.reasons });
+      // The verdict depends on file content only, so it matches tools/check_record_drift.py and
+      // a pre-commit run. Uncommitted edits are reported as warnings, never as a failure.
+      const hard = d.reasons.filter(r => !r.startsWith("uncommitted change in "));
+      const soft = d.reasons.filter(r => r.startsWith("uncommitted change in "));
+      if (hard.length) stale.push({ record: rel, reasons: hard });
+      if (soft.length) warnings.push({ record: rel, reasons: soft });
     } catch (err) {
       checked++;
       stale.push({ record: rel, reasons: [err instanceof Error ? err.message : String(err)] });
     }
   }
-  return { schema: "record-drift/v1", valid: stale.length === 0, checked, stale };
+  return { schema: "record-drift/v1", valid: stale.length === 0, checked, stale, ...(warnings.length ? { warnings } : {}) };
 }
 
 export async function buildProjectContext(
@@ -621,6 +741,9 @@ export async function buildProjectContext(
   sessionSeen?: SessionSeen,
   dedup = false,
 ) {
+  if (typeof budgetTokens !== "number" || !Number.isFinite(budgetTokens) || budgetTokens <= 0) {
+    throw new Error("'budget' must be a positive number of tokens");
+  }
   const realRoot = realpathSync(root);
   const catalogPath = safeLocalFile(realRoot, "knowledge-project.json");
   const preparedCatalog = getPreparedCatalog(realRoot, catalogPath);
@@ -635,7 +758,7 @@ export async function buildProjectContext(
   docMap.set("PROJECT.md", { topics: ["project", "status", "scope"], kind: "entry" });
   const entryText = readFileSync(safeLocalFile(realRoot, "PROJECT.md"), "utf8");
   const entryFm = parseFrontmatter(entryText);
-  for (const role of ["scope", "architecture", "roadmap", "decisions", "worklog"]) {
+  for (const role of RECORD_ROLES) {
     const p = entryFm[role];
     if (typeof p === "string") docMap.set(p, { topics: [role], kind: "record" });
   }
@@ -827,7 +950,9 @@ export async function buildProjectContext(
   const omitted: string[] = [];
 
   const maxTotalBudgetChars = Math.max(250, budgetTokens * 4);
-  const maxDocChars = Math.min(12000, Math.floor(maxTotalBudgetChars * 0.75));
+  // When the query matched code, records may take at most half the budget so the code it asked about still fits.
+  const docShare = symbolCandidates.length > 0 ? 0.5 : 0.75;
+  const maxDocChars = Math.min(12000, Math.floor(maxTotalBudgetChars * docShare));
   const boundedDocs: RecordDoc[] = [];
   let usedDocChars = 0;
   for (const doc of selectedDocs) {
@@ -853,12 +978,20 @@ export async function buildProjectContext(
 
   const maxSymbols = 5;
   const maxTotalLines = 240;
-  const maxTotalChars = Math.min(9000, Math.max(100, budgetTokens * 3));
+  // Code and outlines share what the records left of the budget (minus a JSON envelope reserve),
+  // so records + code + outlines stay within `budget` instead of each taking their own share.
+  const ENVELOPE_RESERVE_CHARS = 900; // envelope fields plus the `omitted` list
+  // Costs are measured on the JSON-escaped text plus per-item metadata, which is what the client receives.
+  const ITEM_OVERHEAD_CHARS = 160;
+  const jsonCost = (text: string) => JSON.stringify(text).length + ITEM_OVERHEAD_CHARS;
+  const usedDocCost = boundedDocs.reduce((sum, d) => sum + jsonCost(d.text), 0);
+  const remainingChars = Math.max(0, maxTotalBudgetChars - usedDocCost - ENVELOPE_RESERVE_CHARS);
+  const maxTotalChars = Math.min(11000, remainingChars);
   let usedLines = 0;
   let usedChars = 0;
   let usedOutlineChars = 0;
   const maxOutlines = 2;
-  const maxOutlineChars = 3500;
+  const maxOutlineChars = Math.min(3500, remainingChars);
 
   const topCand = symbolCandidates[0];
   const topSemantic = Math.max(0, (topCand?.score ?? 0) - (topCand?.exactBonus ?? 0));
@@ -904,7 +1037,7 @@ export async function buildProjectContext(
     }
     const slice = lines.slice(cand.entry.start - 1, cand.entry.end).join("\n");
     const count = cand.entry.end - cand.entry.start + 1;
-    if (codeBlocks.length >= maxSymbols || usedLines + count > maxTotalLines || usedChars + slice.length > maxTotalChars) {
+    if (codeBlocks.length >= maxSymbols || usedLines + count > maxTotalLines || usedChars + usedOutlineChars + jsonCost(slice) > maxTotalChars) {
       omitted.push(`${cand.file}#${cand.entry.symbol}:complete_body_exceeds_budget`);
       if (outlines.length < maxOutlines && usedOutlineChars < maxOutlineChars) {
         let ast;
@@ -932,7 +1065,7 @@ export async function buildProjectContext(
           note: "Use get_file_outline or read_code_range for targeted slices before editing.",
         };
         const estChars = JSON.stringify(entry).length;
-        if (usedOutlineChars + estChars <= maxOutlineChars || outlines.length === 0) {
+        if (usedChars + usedOutlineChars + estChars <= remainingChars && usedOutlineChars + estChars <= maxOutlineChars) {
           outlines.push(entry);
           usedOutlineChars += estChars;
         }
@@ -940,7 +1073,7 @@ export async function buildProjectContext(
       return;
     }
     usedLines += count;
-    usedChars += slice.length;
+    usedChars += jsonCost(slice);
     codeBlocks.push({
       ref: `C${codeBlocks.length + 1}`,
       path: cand.file,
@@ -1021,13 +1154,13 @@ export async function buildProjectContext(
       }
       const slice = opt.lines.slice(opt.sym.start - 1, opt.sym.end).join("\n");
       const count = opt.sym.end - opt.sym.start + 1;
-      if (usedLines + count > maxTotalLines || usedChars + slice.length > maxTotalChars) {
+      if (usedLines + count > maxTotalLines || usedChars + usedOutlineChars + jsonCost(slice) > maxTotalChars) {
         omitted.push(`${opt.rel}#${opt.sym.symbol}:complete_body_exceeds_budget`);
         neededCallees.delete(opt.sym.symbol);
         continue;
       }
       usedLines += count;
-      usedChars += slice.length;
+      usedChars += jsonCost(slice);
       codeBlocks.push({
         ref: `C${codeBlocks.length + 1}`,
         path: opt.rel,
@@ -1075,6 +1208,40 @@ export async function buildProjectContext(
       }
     } catch {
       // Skip malformed/missing evidence files
+    }
+  }
+
+  // Keep the `omitted` list itself bounded: it is a pointer to what was left out, not a second payload.
+  const MAX_OMITTED_ENTRIES = 6;
+  if (omitted.length > MAX_OMITTED_ENTRIES) {
+    const extra = omitted.length - MAX_OMITTED_ENTRIES;
+    omitted.length = MAX_OMITTED_ENTRIES;
+    omitted.push(`more_omitted:${extra}`);
+  }
+
+  // Final guard: JSON escaping and per-item metadata are not part of the character estimates above,
+  // so measure the serialised payload and drop whole items (never partial code) until it fits.
+  const serialisedSize = () =>
+    JSON.stringify({
+      query,
+      sources: boundedDocs.map(d => ({ ref: "R0", path: d.path, stale: d.stale, staleReasons: d.staleReasons, text: d.text })),
+      code: codeBlocks,
+      outlines,
+      evidenceAlerts,
+      omitted,
+    }).length + 160;
+  while (serialisedSize() > maxTotalBudgetChars) {
+    if (codeBlocks.length > 0) {
+      const dropped = codeBlocks.pop()!;
+      omitted.push(`${dropped.path}#${dropped.symbol}:complete_body_exceeds_budget`);
+    } else if (outlines.length > 0) {
+      const dropped = outlines.pop()!;
+      omitted.push(`${dropped.path}#${dropped.symbol}:outline_exceeds_budget`);
+    } else if (boundedDocs.length > 1) {
+      const dropped = boundedDocs.pop()!;
+      omitted.push(`${dropped.path}:record_exceeds_budget`);
+    } else {
+      break; // only the (already truncated) entry record is left: the floor of a response
     }
   }
 

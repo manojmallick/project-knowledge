@@ -1,0 +1,592 @@
+{
+ "schema": "drift-conformance/v1",
+ "description": "Shared verdict fixtures for the two drift checkers (packages/mcp-server/src/records.ts and tools/check_record_drift.py). Every case is materialised in an empty directory together with src/a.py (codeFile), a default PROJECT.md and a default knowledge-project.json unless the case supplies its own. Both checkers must return expectValid. Add a case here before changing either parser.",
+ "codeFile": {
+  "path": "src/a.py",
+  "content": "def a():\n    return 1\n"
+ },
+ "defaultCatalog": {
+  "sourceRoots": [
+   "src"
+  ],
+  "codeFiles": [
+   "src/a.py"
+  ],
+  "records": [],
+  "evidenceFiles": []
+ },
+ "defaultProject": "# P\n",
+ "cases": [
+  {
+   "name": "correct full hash",
+   "expectValid": true,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs:\n  - path: src/a.py\n    verified_hash: 0c2863d70c1f0e4d3682a1608c1e161ec2fad5bc4d911fc69e314677ca080149\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "correct 8-character prefix",
+   "expectValid": true,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs:\n  - path: src/a.py\n    verified_hash: 0c2863d7\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "correct hash, uppercase hex",
+   "expectValid": true,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs:\n  - path: src/a.py\n    verified_hash: 0C2863D70C1F\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "correct hash, inline JSON",
+   "expectValid": true,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.py\", \"verified_hash\": \"0c2863d70c1f\"}]\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "correct hash, CRLF record",
+   "expectValid": true,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\r\ncode_refs:\r\n  - path: src/a.py\r\n    verified_hash: 0c2863d70c1f\r\n---\r\n\r\n# D\r\n"
+   }
+  },
+  {
+   "name": "correct hash, lone-CR record",
+   "expectValid": true,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\rcode_refs:\r  - path: src/a.py\r    verified_hash: 0c2863d70c1f\r---\r\r# D\r"
+   }
+  },
+  {
+   "name": "correct hash, BOM and '--- # comment' fence",
+   "expectValid": true,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "\ufeff--- # meta\ncode_refs:\n  - path: src/a.py\n    verified_hash: 0c2863d70c1f\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "explicit empty list",
+   "expectValid": true,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: []\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "no frontmatter, no code_refs",
+   "expectValid": true,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "# Just prose\n\nNothing pinned here.\n"
+   }
+  },
+  {
+   "name": "code_refs only inside a code fence in the body",
+   "expectValid": true,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "# Doc\n\n```yaml\ncode_refs:\n  - path: src/a.py\n    verified_hash: deadbeef0000\n```\n"
+   }
+  },
+  {
+   "name": "code_refs mentioned mid-sentence in prose",
+   "expectValid": true,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "# Doc\n\nRecords pin code with `code_refs: [...]` entries.\n"
+   }
+  },
+  {
+   "name": "evidence file present",
+   "expectValid": true,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\nevidence: [\"src/a.py\"]\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "catalogued record outside docs/project, correct hash",
+   "expectValid": true,
+   "files": {
+    "docs/adr/A-1.md": "---\ncode_refs:\n  - path: src/a.py\n    verified_hash: 0c2863d70c1f\n---\n\n# D\n"
+   },
+   "catalog": {
+    "sourceRoots": [
+     "src"
+    ],
+    "codeFiles": [
+     "src/a.py"
+    ],
+    "records": [
+     {
+      "path": "docs/adr/A-1.md",
+      "topics": [
+       "adr"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "project with no records",
+   "expectValid": true,
+   "files": {}
+  },
+  {
+   "name": "wrong hash, block list",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs:\n  - path: src/a.py\n    verified_hash: deadbeef0000\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "wrong hash, unindented list",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs:\n- path: src/a.py\n  verified_hash: deadbeef0000\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "wrong hash, comment after key",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: # refs\n  - path: src/a.py\n    verified_hash: deadbeef0000\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "wrong hash, multi-line JSON list",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [\n  {\"path\": \"src/a.py\",\n   \"verified_hash\": \"deadbeef0000\"}\n]\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "wrong hash, CRLF",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\r\ncode_refs:\r\n  - path: src/a.py\r\n    verified_hash: deadbeef0000\r\n---\r\n\r\n# D\r\n"
+   }
+  },
+  {
+   "name": "wrong hash, lone CR line endings",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\rcode_refs:\r  - path: src/a.py\r    verified_hash: deadbeef0000\r---\r\r# D\r"
+   }
+  },
+  {
+   "name": "wrong hash, NEL line endings",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\u0085code_refs:\u0085  - path: src/a.py\u0085    verified_hash: deadbeef0000\u0085---\u0085\u0085# D\u0085"
+   }
+  },
+  {
+   "name": "wrong hash, U+2028 line endings",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\u2028code_refs:\u2028  - path: src/a.py\u2028    verified_hash: deadbeef0000\u2028---\u2028\u2028# D\u2028"
+   }
+  },
+  {
+   "name": "wrong hash, BOM",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "\ufeff---\ncode_refs:\n  - path: src/a.py\n    verified_hash: deadbeef0000\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "wrong hash, double BOM",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "\ufeff\ufeff---\ncode_refs:\n  - path: src/a.py\n    verified_hash: deadbeef0000\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "wrong hash, zero-width space before fence",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "\u200b---\ncode_refs:\n  - path: src/a.py\n    verified_hash: deadbeef0000\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "wrong hash, form feed before fence",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "\f---\ncode_refs:\n  - path: src/a.py\n    verified_hash: deadbeef0000\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "wrong hash, leading blank lines",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "\n\n\n---\ncode_refs:\n  - path: src/a.py\n    verified_hash: deadbeef0000\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "wrong hash, text line before frontmatter",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "<!-- generated -->\n---\ncode_refs:\n  - path: src/a.py\n    verified_hash: deadbeef0000\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "opening fence '----'",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "----\ncode_refs:\n  - path: src/a.py\n    verified_hash: deadbeef0000\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "opening fence with trailing space",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "--- \ncode_refs:\n  - path: src/a.py\n    verified_hash: deadbeef0000\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "opening fence '--- # comment'",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "--- # meta\ncode_refs:\n  - path: src/a.py\n    verified_hash: deadbeef0000\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "no closing fence",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs:\n  - path: src/a.py\n    verified_hash: deadbeef0000\n# D\n"
+   }
+  },
+  {
+   "name": "double-quoted keys",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\n\"code_refs\":\n  - \"path\": src/a.py\n    \"verified_hash\": deadbeef0000\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "single-quoted keys and values",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\n'code_refs':\n  - 'path': 'src/a.py'\n    'verified_hash': 'deadbeef0000'\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "space before colon",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs :\n  - path: src/a.py\n    verified_hash: deadbeef0000\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "indented top-level key",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\n  code_refs:\n    - path: src/a.py\n      verified_hash: deadbeef0000\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "code_refs nested under another key",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\nmeta:\n  code_refs:\n    - path: src/a.py\n      verified_hash: deadbeef0000\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "uppercase key",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\nCODE_REFS:\n  - path: src/a.py\n    verified_hash: deadbeef0000\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "complex-key form '? code_refs'",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\n? code_refs\n: - path: src/a.py\n    verified_hash: deadbeef0000\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "tab-indented items",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs:\n\t- path: src/a.py\n\t  verified_hash: deadbeef0000\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "YAML flow map item",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs:\n  - {path: src/a.py, verified_hash: deadbeef0000}\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "single-quoted flow list",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{'path': 'src/a.py', 'verified_hash': 'deadbeef0000'}]\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "folded scalar path",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs:\n  - path: >-\n      src/a.py\n    verified_hash: deadbeef0000\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "anchor after key",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: &r\n  - path: src/a.py\n    verified_hash: deadbeef0000\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "code_refs: null",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: null\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "code_refs with empty block",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs:\ntitle: x\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "duplicate code_refs keys",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: []\ncode_refs:\n  - path: src/a.py\n    verified_hash: deadbeef0000\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "duplicate verified_hash, wrong then right",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs:\n  - path: src/a.py\n    verified_hash: deadbeef0000\n    verified_hash: 0c2863d70c1f\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "duplicate verified_hash, right then wrong",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs:\n  - path: src/a.py\n    verified_hash: 0c2863d70c1f\n    verified_hash: deadbeef0000\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "missing verified_hash",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs:\n  - path: src/a.py\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "seven correct characters",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs:\n  - path: src/a.py\n    verified_hash: 0c2863d\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "empty hash string",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs:\n  - path: src/a.py\n    verified_hash: \"\"\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "non-hex hash",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs:\n  - path: src/a.py\n    verified_hash: zzzzzzzzzzzz\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "correct prefix with wrong tail",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs:\n  - path: src/a.py\n    verified_hash: 0c2863d7ffff\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "hash longer than 64 characters",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs:\n  - path: src/a.py\n    verified_hash: 0c2863d70c1f0e4d3682a1608c1e161ec2fad5bc4d911fc69e314677ca08014900\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "wrong hash with trailing comment",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs:\n  - path: src/a.py\n    verified_hash: deadbeef0000 # checked\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "item is a scalar",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs:\n  - src/a.py\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "JSON list item is a string",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [\"src/a.py\"]\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "path with ./ prefix",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs:\n  - path: ./src/a.py\n    verified_hash: 0c2863d70c1f\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "path with ..",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs:\n  - path: src/../src/a.py\n    verified_hash: 0c2863d70c1f\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "path with trailing slash",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs:\n  - path: src/a.py/\n    verified_hash: 0c2863d70c1f\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "missing referenced file",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs:\n  - path: src/gone.py\n    verified_hash: deadbeef0000\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "referenced path is a directory",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs:\n  - path: src\n    verified_hash: deadbeef0000\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "wrong hash in ROADMAP.md",
+   "expectValid": false,
+   "files": {
+    "docs/project/ROADMAP.md": "---\ncode_refs:\n  - path: src/a.py\n    verified_hash: deadbeef0000\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "wrong hash in PROJECT.md",
+   "expectValid": false,
+   "files": {
+    "PROJECT.md": "---\ncode_refs:\n  - path: src/a.py\n    verified_hash: deadbeef0000\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "wrong hash in work log",
+   "expectValid": false,
+   "files": {
+    "docs/project/work/2026-11.md": "---\ncode_refs:\n  - path: src/a.py\n    verified_hash: deadbeef0000\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "wrong hash in nested subdirectory",
+   "expectValid": false,
+   "files": {
+    "docs/project/sub/deep/X.md": "---\ncode_refs:\n  - path: src/a.py\n    verified_hash: deadbeef0000\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "wrong hash in .MD file",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0002-y.MD": "---\ncode_refs:\n  - path: src/a.py\n    verified_hash: deadbeef0000\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "catalogued record outside docs/project, wrong hash",
+   "expectValid": false,
+   "files": {
+    "docs/adr/A-1.md": "---\ncode_refs:\n  - path: src/a.py\n    verified_hash: deadbeef0000\n---\n\n# D\n"
+   },
+   "catalog": {
+    "sourceRoots": [
+     "src"
+    ],
+    "codeFiles": [
+     "src/a.py"
+    ],
+    "records": [
+     {
+      "path": "docs/adr/A-1.md",
+      "topics": [
+       "adr"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "PROJECT.md role path outside docs/project, wrong hash",
+   "expectValid": false,
+   "files": {
+    "PROJECT.md": "---\nscope: \"notes/SCOPE.md\"\n---\n# P\n",
+    "notes/SCOPE.md": "---\ncode_refs:\n  - path: src/a.py\n    verified_hash: deadbeef0000\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "evidence file missing, block list",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\nevidence:\n  - evidence/gone.json\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "evidence file missing, inline JSON",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\nevidence: [\"evidence/gone.json\"]\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "evidence path escapes the project",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\nevidence: [\"../outside.txt\"]\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "catalog is not valid JSON",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs:\n  - path: src/a.py\n    verified_hash: 0c2863d70c1f\n---\n\n# D\n",
+    "knowledge-project.json": "{broken"
+   }
+  },
+  {
+   "name": "catalog records has the wrong type",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs:\n  - path: src/a.py\n    verified_hash: 0c2863d70c1f\n---\n\n# D\n"
+   },
+   "catalog": {
+    "codeFiles": [
+     "src/a.py"
+    ],
+    "records": 5
+   }
+  },
+  {
+   "name": "record is not valid UTF-8",
+   "expectValid": false,
+   "files": {},
+   "filesBase64": {
+    "docs/project/decisions/D-0001-x.md": "LS0tCmNvZGVfcmVmczoKICAtIHBhdGg6IHNyYy9hLnB5CiAgICB2ZXJpZmllZF9oYXNoOiBkZWFkYmVlZjAwMDAKLS0tCgojIEQK//4="
+   }
+  }
+ ]
+}

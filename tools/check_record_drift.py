@@ -25,7 +25,17 @@ CODE_EXTENSIONS = {
     ".py", ".go", ".rs", ".java", ".c", ".h", ".cpp", ".sh", ".bash",
 }
 HEX_HASH_RE = re.compile(r"^[0-9a-fA-F]{8,}$")
-CODE_REFS_KEY_RE = re.compile(r'^(?:code_refs|"code_refs"|\'code_refs\')\s*:')
+# Shared record grammar. packages/mcp-server/src/records.ts implements the same rules and both
+# are exercised by tools/drift-conformance.json; change them together.
+LINE_BREAKS_RE = re.compile("\r\n?|\u0085|\u2028|\u2029")
+FENCE_LINE_RE = re.compile(r"^---(?:[ \t]+#.*|[ \t]*)$")
+BLANK_LINE_RE = re.compile(r"^[ \t]*$")
+CODE_REFS_KEY_RE = re.compile(r'^(?:code_refs|"code_refs"|\'code_refs\')[ \t]*:')
+# Looser on purpose: wrong case, indentation or a `? ` complex-key prefix is a near miss that must fail closed.
+CODE_REFS_KEY_ANY_INDENT_RE = re.compile(r'^[ \t]*(?:\?[ \t]+)?(?:code_refs|"code_refs"|\'code_refs\')[ \t]*(?::|$)', re.IGNORECASE)
+CODE_FENCE_RE = re.compile(r"^[ \t]*(```|~~~)")
+EVIDENCE_KEY_RE = re.compile(r"^evidence:(?:\s*(.*))?$")
+RECORD_ROLES = ("scope", "architecture", "roadmap", "decisions", "worklog")
 TOP_KEY_RE = re.compile(r'^(?:[A-Za-z0-9_.-]+|"[A-Za-z0-9_.-]+"|\'[A-Za-z0-9_.-]+\')\s*:(.*)$')
 BLOCK_ITEM_RE = re.compile(r"^[ \t]*-(?:\s+(.*)|\s*)$")
 BLOCK_ATTR_RE = re.compile(r'^[ \t]+(?:([A-Za-z0-9_.-]+)|"([A-Za-z0-9_.-]+)"|\'([A-Za-z0-9_.-]+)\')\s*:\s*(.*)$')
@@ -122,30 +132,53 @@ def _strip_yaml_comment(raw: str) -> str:
     return raw
 
 
+def read_record_text(path: Path) -> str:
+    """Decode a record without newline translation so both checkers see the same characters."""
+    return path.read_bytes().decode("utf-8")
+
+
+def _has_stray_code_refs(lines) -> bool:
+    """A `code_refs:` line outside recognised frontmatter (and outside code fences) must fail closed."""
+    fence = None
+    for line in lines:
+        m = CODE_FENCE_RE.match(line)
+        if m:
+            if fence is None:
+                fence = m.group(1)
+            elif fence == m.group(1):
+                fence = None
+            continue
+        if fence is None and CODE_REFS_KEY_ANY_INDENT_RE.match(line):
+            return True
+    return False
+
+
 def _extract_frontmatter_lines(text: str):
     """Return (status, bom, prefix_lines, fm_lines, suffix_text) for YAML frontmatter."""
-    norm = text.replace("\r\n", "\n")
+    norm = LINE_BREAKS_RE.sub("\n", text)
     bom = ""
     if norm.startswith("\ufeff"):
         bom = "\ufeff"
         norm = norm[1:]
     all_lines = norm.split("\n")
     idx = 0
-    while idx < len(all_lines) and not all_lines[idx].strip():
+    while idx < len(all_lines) and BLANK_LINE_RE.match(all_lines[idx]):
         idx += 1
     if idx >= len(all_lines):
         return ("none", bom, [], [], "")
     first = all_lines[idx]
-    if re.match(r"^---[ \t]*$", first):
+    if FENCE_LINE_RE.match(first):
         close_idx = None
         for j in range(idx + 1, len(all_lines)):
-            if re.match(r"^---[ \t]*$", all_lines[j]):
+            if FENCE_LINE_RE.match(all_lines[j]):
                 close_idx = j
                 break
         if close_idx is None:
             return ("malformed", bom, all_lines[:idx], [], "")
         return ("ok", bom, all_lines[:idx], all_lines[idx + 1 : close_idx], "\n".join(all_lines[close_idx:]))
     if re.match(r"^-{2,}[ \t]*$", first):
+        return ("malformed", bom, all_lines[:idx], [], "")
+    if _has_stray_code_refs(all_lines):
         return ("malformed", bom, all_lines[:idx], [], "")
     return ("none", bom, [], [], "")
 
@@ -160,6 +193,9 @@ def _parse_code_refs_with_span(text: str):
 
     hits = [idx for idx, line in enumerate(fm_lines) if CODE_REFS_KEY_RE.match(line)]
     if not hits:
+        # An indented or nested `code_refs:` would otherwise be skipped without a check.
+        if any(CODE_REFS_KEY_ANY_INDENT_RE.match(line) for line in fm_lines):
+            return ("malformed", None, None)
         return ("none", None, None)
     if len(hits) > 1:
         return ("malformed", None, None)
@@ -262,6 +298,8 @@ def _parse_code_refs_with_span(text: str):
         attr_m = BLOCK_ATTR_RE.match(line)
         if attr_m and current is not None:
             k = attr_m.group(1) or attr_m.group(2) or attr_m.group(3)
+            if k in current:
+                return ("malformed", None, None)
             val_clean = _strip_yaml_comment(attr_m.group(4)).strip()
             current[k] = _unquote(val_clean)
             continue
@@ -286,9 +324,9 @@ def parse_code_refs(text: str):
 
 def refresh_file(root: Path, rel_md: str) -> dict:
     md_path = safe_local_file(root, rel_md)
-    text = md_path.read_text(encoding="utf-8")
+    text = read_record_text(md_path)
     had_crlf = "\r\n" in text
-    norm = text.replace("\r\n", "\n")
+    norm = LINE_BREAKS_RE.sub("\n", text)
     kind, refs, span = _parse_code_refs_with_span(norm)
     if kind == "none":
         raise ValueError(f"No code_refs field found in {rel_md}")
@@ -302,7 +340,10 @@ def refresh_file(root: Path, rel_md: str) -> dict:
         if not isinstance(item, dict) or not isinstance(item.get("path"), str) or not item["path"].strip():
             raise ValueError(f"Invalid code_ref entry in {rel_md}; refusing without modification")
         target = safe_local_code_file(root, item["path"])
-        updated.append({"path": item["path"], "verified_hash": sha256_prefix(target)})
+        # Keep any extra fields the author added to the reference (symbol, note, ...).
+        entry = dict(item)
+        entry["verified_hash"] = sha256_prefix(target)
+        updated.append(entry)
 
     status, bom, prefix, fm_lines, suffix = _extract_frontmatter_lines(norm)
     if status != "ok":
@@ -313,7 +354,12 @@ def refresh_file(root: Path, rel_md: str) -> dict:
     new_text = bom + "\n".join(parts) + "\n" + suffix
     if had_crlf:
         new_text = new_text.replace("\n", "\r\n")
-    md_path.write_text(new_text, encoding="utf-8")
+    if new_text == text:
+        return {"refreshed": False, "path": rel_md, "reason": "hashes already current", "code_refs": updated}
+    # Write through a sibling temp file so an interrupted run cannot leave a half-written record.
+    tmp_path = md_path.with_name(md_path.name + ".refresh-tmp")
+    tmp_path.write_bytes(new_text.encode("utf-8"))
+    os.replace(tmp_path, md_path)
     return {"refreshed": True, "path": rel_md, "code_refs": updated}
 
 
@@ -329,11 +375,78 @@ def _iter_candidate_records(root: Path) -> list[str]:
         for dirpath, dirnames, filenames in os.walk(proj_dir, followlinks=False):
             dirnames[:] = sorted(d for d in dirnames if d not in {".git", "node_modules"})
             for name in sorted(filenames):
-                if name.endswith(".md"):
+                if name.lower().endswith(".md"):
                     full = Path(dirpath) / name
                     found.append(full.relative_to(root).as_posix())
         candidates.extend(sorted(found))
+
+    # Records the MCP server serves from outside docs/project/ must be checked too.
+    extra = []
+    try:
+        entry_text = read_record_text(safe_local_file(root, "PROJECT.md"))
+        status, _b, _p, fm_lines, _s = _extract_frontmatter_lines(entry_text)
+        if status == "ok":
+            for line in fm_lines:
+                m = re.match(r"^([a-z_]+):\s*(.*)$", line)
+                if m and m.group(1) in RECORD_ROLES:
+                    value = _unquote(_strip_yaml_comment(m.group(2)))
+                    if value.endswith(".md"):
+                        extra.append(value)
+    except (ValueError, OSError):
+        pass  # PROJECT.md is already a candidate and reports its own problems
+    catalog_path = root / "knowledge-project.json"
+    if catalog_path.exists() or catalog_path.is_symlink():
+        # A broken catalog raises ValueError: check_drift reports it and fails closed.
+        try:
+            catalog = json.loads(read_record_text(safe_local_file(root, "knowledge-project.json")))
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"knowledge-project.json is not valid JSON: {exc}") from exc
+        if not isinstance(catalog, dict):
+            raise ValueError("knowledge-project.json must be a JSON object")
+        records = catalog.get("records", [])
+        if not isinstance(records, list) or not all(
+            isinstance(r, dict) and isinstance(r.get("path"), str) for r in records
+        ):
+            raise ValueError("knowledge-project.json: records must be an array of { path, topics? } objects")
+        for r in records:
+            if r["path"].endswith(".md"):
+                extra.append(r["path"])
+    seen = set(candidates)
+    for rel in sorted(extra):
+        if rel not in seen:
+            seen.add(rel)
+            candidates.append(rel)
     return candidates
+
+
+def _parse_evidence(text: str):
+    """Return the frontmatter `evidence` entries that are plain strings (inline JSON or block list)."""
+    status, _bom, _prefix, fm_lines, _suffix = _extract_frontmatter_lines(text)
+    if status != "ok":
+        return []
+    for idx, line in enumerate(fm_lines):
+        m = EVIDENCE_KEY_RE.match(line)
+        if not m:
+            continue
+        value = _strip_yaml_comment(m.group(1) or "").strip()
+        if value:
+            try:
+                data = json.loads(value)
+            except json.JSONDecodeError:
+                return []
+            return [x for x in data if isinstance(x, str)] if isinstance(data, list) else []
+        items = []
+        for sub in fm_lines[idx + 1 :]:
+            if not re.match(r"^[ \t]+", sub):
+                break
+            item_m = re.match(r"^[ \t]*-\s*(.*)$", sub)
+            if not item_m:
+                continue
+            body = _strip_yaml_comment(item_m.group(1)).strip()
+            if body and not re.match(r"^[a-z_]+:\s*", body):
+                items.append(_unquote(body))
+        return items
+    return []
 
 
 def check_drift(root: Path) -> dict:
@@ -342,13 +455,28 @@ def check_drift(root: Path) -> dict:
     missing = []
     invalid_paths = []
 
-    for rel_md in _iter_candidate_records(root):
+    if not root.is_dir():
+        raise NotADirectoryError(f"Project root is not a directory: {root}")
+    try:
+        candidates = _iter_candidate_records(root)
+    except (ValueError, OSError) as exc:
+        candidates = []
+        invalid_paths.append({"record": "knowledge-project.json", "path": "knowledge-project.json", "reason": str(exc)})
+
+    for rel_md in candidates:
         try:
             md = safe_local_file(root, rel_md)
-            text = md.read_text(encoding="utf-8")
+            text = read_record_text(md)
         except (ValueError, OSError, UnicodeDecodeError) as exc:
             invalid_paths.append({"record": rel_md, "path": rel_md, "reason": str(exc)})
             continue
+
+        # Same rule as the Node checker: a declared evidence file must exist and be a safe local file.
+        for ev in _parse_evidence(text):
+            try:
+                safe_local_file(root, ev)
+            except (ValueError, OSError) as exc:
+                invalid_paths.append({"record": rel_md, "path": ev, "reason": f"invalid or missing evidence file: {exc}"})
 
         kind, refs, _span = _parse_code_refs_with_span(text)
         if kind in {"none", "empty"}:
@@ -411,12 +539,17 @@ def main() -> None:
     if args.refresh:
         try:
             print(json.dumps(refresh_file(root, args.refresh), indent=2))
-        except (ValueError, FileNotFoundError) as exc:
+        except (ValueError, OSError) as exc:
             print(json.dumps({"refreshed": False, "error": str(exc)}, indent=2), file=sys.stderr)
             sys.exit(1)
         return
 
-    report = check_drift(root)
+    try:
+        report = check_drift(root)
+    except NotADirectoryError as exc:
+        # A wrong --root must never look like a clean project.
+        print(json.dumps({"schema": "record-drift/v1", "valid": False, "error": str(exc)}, indent=2), file=sys.stderr)
+        sys.exit(2)
     print(json.dumps(report, indent=2))
     if args.strict and not report["valid"]:
         sys.exit(1)

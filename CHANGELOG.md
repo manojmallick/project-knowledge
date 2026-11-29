@@ -1,5 +1,32 @@
 # Changelog
 
+## [Unreleased]
+
+Hardening after an independent review of `50bea9e`. Behaviour changes are marked **Changed**.
+
+### Fixed
+- **Drift checks fail closed on near-miss frontmatter:** `--- # comment` fences, indented or nested `code_refs`, wrong-case keys, a line before the opening fence, lone-CR / NEL / U+2028 line endings, duplicate `verified_hash` keys and `.MD` files are now checked or rejected instead of being skipped (both checkers).
+- **Drift coverage:** records listed in `knowledge-project.json` and role paths in `PROJECT.md` are checked even outside `docs/project/`; a broken catalog fails the check.
+- **Checker parity:** `tools/check_record_drift.py` now verifies declared `evidence` files and exits 2 for a missing `--root`; both checkers are tested against the shared corpus `tools/drift-conformance.json` (76 cases).
+- **`sync_catalog.py` no longer empties the catalog** on a missing, misspelled, hidden or malformed `sourceRoots`, or with `--max-files 0`; it writes atomically and only when something changed.
+- **`egm_review.py` verdict parsing** no longer reads an echoed earlier round, a code fence or a quoted example as the verdict; the documented positional `<spec.md>` form now works.
+- **`--refresh`** keeps extra fields on `code_refs` items and CRLF line endings, and is a no-op when hashes are current.
+- **`get_project_context` budget** now bounds records, code and outlines together, measured on the serialised response.
+- **Outlines:** TypeScript enums, constructors, accessors, `#private`/abstract/arrow-property methods, namespaces and default exports; C pointer-returning functions, enums and typedefs; C++ in-class methods, destructors, operators, structs and enums; Rust enums and trait signatures; Java compact constructors and annotation types; correct `parent` for members of one-line containers and nested Python functions; Python decorators inside the range; a C struct is listed where it is defined, not at each use.
+- **Error messages** no longer include absolute paths; a malformed `knowledge-project.json` gives a clear message.
+- **Docs site** only loads the pages in its own list.
+
+### Changed
+- **`pk-mcp` rejects unknown options** and non-numeric `--budget` / `--limit` (previously ignored).
+- **MCP tools reject wrong argument types** (previously coerced or ignored).
+- **`pk-mcp drift` no longer fails on uncommitted edits** to a referenced file when the hash is correct; they are listed under `warnings`. `get_project_context` still marks such records `stale`.
+- **`sync_catalog.py` defaults `--root` to the current directory** (was the repository containing the script) and adds `--check` and `--allow-empty`.
+- **Server instructions** now recommend `dedup=true` only while earlier results are still in context.
+- **`omitted`** lists at most 6 entries plus `more_omitted:N`.
+
+### Corrected documentation
+- The 0.1.1 entry below says `sync_catalog.py` skips files over `256 KiB`; the limit for code files is `1 MiB`.
+
 ## [0.1.1] - 2026-11-25
 
 ### Fixed

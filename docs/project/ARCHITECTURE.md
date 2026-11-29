@@ -2,8 +2,8 @@
 schema: "project-records/v1"
 kind: "architecture"
 id: "project-knowledge-architecture"
-updated: "2026-11-27"
-code_refs: [{"path": "packages/mcp-server/src/ast.ts", "verified_hash": "8c85588b503d"}, {"path": "packages/mcp-server/src/records.ts", "verified_hash": "2288cb187130"}, {"path": "packages/mcp-server/src/index.ts", "verified_hash": "47809e4e0e3f"}]
+updated: "2026-11-29"
+code_refs: [{"path": "packages/mcp-server/src/ast.ts", "verified_hash": "308bee10563a"}, {"path": "packages/mcp-server/src/records.ts", "verified_hash": "eb3a6d772f7c"}, {"path": "packages/mcp-server/src/index.ts", "verified_hash": "d0e7d1ae0ae6"}]
 ---
 
 # Architecture
@@ -19,3 +19,5 @@ Project Knowledge separates structured repository memory (`PROJECT.md`, `docs/pr
 | Record & Drift Tools | `tools/`                             | `project_records.py` schema/link validator, `sync_catalog.py`, `check_record_drift.py`, and `egm_review.py`                                                                                                                                                                                                                 |
 
 All MCP file reads verify paths against `knowledge-project.json` or canonical project records, reject path traversal and symlinks, and treat repository text as untrusted data.
+
+The record grammar for `code_refs` is implemented twice (`records.ts` for the server and `pk-mcp drift`, `tools/check_record_drift.py` for dependency-free CI). `tools/drift-conformance.json` is the single statement of the expected verdicts; both test suites run every case, so the two parsers cannot drift apart unnoticed. Both fail closed: text that looks like a `code_refs` key but is not valid frontmatter is an error.

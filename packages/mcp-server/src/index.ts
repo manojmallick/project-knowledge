@@ -16,6 +16,31 @@ function parseProjectArg(): string {
   return resolve(process.env.PROJECT_ROOT ?? process.cwd());
 }
 
+type ToolArgs = Record<string, unknown>;
+
+/** Reject wrong argument types instead of coercing or ignoring them. */
+export function requireString(args: ToolArgs, key: string): string {
+  const v = args[key];
+  if (typeof v !== "string" || !v.trim()) throw new Error(`'${key}' must be a non-empty string`);
+  return v.trim();
+}
+
+export function optionalBoolean(args: ToolArgs, key: string): boolean {
+  const v = args[key];
+  if (v === undefined || v === null) return false;
+  if (typeof v !== "boolean") throw new Error(`'${key}' must be a boolean`);
+  return v;
+}
+
+export function optionalNumber(args: ToolArgs, key: string, fallback: number, opts: { min: number; max?: number; integer?: boolean }): number {
+  const v = args[key];
+  if (v === undefined || v === null) return fallback;
+  if (typeof v !== "number" || !Number.isFinite(v) || v < opts.min || (opts.integer && !Number.isInteger(v))) {
+    throw new Error(`'${key}' must be ${opts.integer ? "an integer" : "a number"} >= ${opts.min}`);
+  }
+  return opts.max !== undefined ? Math.min(opts.max, v) : v;
+}
+
 const READ_ONLY_ANNOTATIONS = {
   readOnlyHint: true,
   openWorldHint: false,
@@ -29,7 +54,7 @@ export async function startMcpServer(projectRoot: string): Promise<void> {
     {
       capabilities: { tools: {} },
       instructions:
-        "Search codebase via get_project_context for cross-file flows, symbols, or PROJECT.md/docs drift alerts (dedup=true on repeats). On large files, call get_file_outline then read_code_range; for 1 constant use Grep/Read.",
+        "Search codebase via get_project_context for cross-file flows, symbols, or PROJECT.md/docs drift alerts (dedup=true only while earlier results are still in context). On large files, call get_file_outline then read_code_range; for 1 constant use Grep/Read.",
     },
   );
 
@@ -85,25 +110,25 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
 }));
 
 server.setRequestHandler(CallToolRequestSchema, async request => {
-  const { name, arguments: args = {} } = request.params;
+  const { name } = request.params;
+  const args: ToolArgs = (request.params.arguments ?? {}) as ToolArgs;
 
   try {
     if (name === "get_project_context") {
-      const query = String(args.query ?? "").trim();
-      if (!query) throw new Error("'query' must be a non-empty string");
-      const budget = typeof args.budget === "number" && Number.isFinite(args.budget) && args.budget > 0 ? args.budget : 4000;
-      const dedup = args.dedup === true;
+      const query = requireString(args, "query");
+      const budget = optionalNumber(args, "budget", 4000, { min: 1 });
+      const dedup = optionalBoolean(args, "dedup");
       const result = await buildProjectContext(projectRoot, query, budget, sessionSeen, dedup);
       return { content: [{ type: "text", text: JSON.stringify(result) }] };
     }
 
     if (name === "get_file_outline") {
-      const relPath = String(args.path ?? "").trim();
+      const relPath = requireString(args, "path");
+      const limit = optionalNumber(args, "limit", 150, { min: 1, max: 500, integer: true });
+      const offset = optionalNumber(args, "offset", 0, { min: 0, integer: true });
+      const includeCalls = optionalBoolean(args, "includeCalls");
       const abs = resolveCatalogFile(projectRoot, relPath);
       const ast = await getFileAst(abs, relPath);
-      const limit = typeof args.limit === "number" && args.limit > 0 ? Math.min(500, Math.floor(args.limit)) : 150;
-      const offset = typeof args.offset === "number" && args.offset >= 0 ? Math.floor(args.offset) : 0;
-      const includeCalls = args.includeCalls === true;
       const sliced = ast.symbols.slice(offset, offset + limit).map(s => ({
         symbol: s.symbol,
         kind: s.kind,
@@ -130,10 +155,7 @@ server.setRequestHandler(CallToolRequestSchema, async request => {
     }
 
     if (name === "read_code_range") {
-      const relPath = String(args.path ?? "").trim();
-      const abs = resolveCatalogFile(projectRoot, relPath);
-      const text = readFileSync(abs, "utf8");
-      const lines = text.split(/\r?\n/);
+      const relPath = requireString(args, "path");
       if (
         typeof args.start !== "number" ||
         typeof args.end !== "number" ||
@@ -142,6 +164,9 @@ server.setRequestHandler(CallToolRequestSchema, async request => {
       ) {
         throw new Error("'start' and 'end' must be integers");
       }
+      const abs = resolveCatalogFile(projectRoot, relPath);
+      const text = readFileSync(abs, "utf8");
+      const lines = text.split(/\r?\n/);
       const start = args.start;
       const requestedEnd = args.end;
       if (start < 1 || requestedEnd < start || start > lines.length || requestedEnd - start + 1 > 250) {
