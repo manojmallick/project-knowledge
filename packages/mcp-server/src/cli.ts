@@ -3,9 +3,9 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { getFileAst, sha256 } from "./ast.js";
 import { startMcpServer } from "./index.js";
-import { buildProjectContext, checkRepoDrift, findReferences, resolveCatalogFile } from "./records.js";
+import { buildProjectContext, checkRepoDrift, findReferences, proposeRecordDrift, resolveCatalogFile } from "./records.js";
 
-const VALUE_FLAGS = new Set(["--project", "--root", "--query", "--budget", "--limit", "--path"]);
+const VALUE_FLAGS = new Set(["--project", "--root", "--query", "--budget", "--limit", "--path", "--propose"]);
 // Flags each command accepts. Anything else is an error: a misspelled `--strict` must not pass silently.
 const COMMAND_FLAGS: Record<string, string[]> = {
   serve: ["--project", "--root"],
@@ -13,7 +13,7 @@ const COMMAND_FLAGS: Record<string, string[]> = {
   outline: ["--project", "--root", "--limit"],
   range: ["--project", "--root"],
   refs: ["--project", "--root", "--limit", "--path"],
-  drift: ["--project", "--root", "--strict"],
+  drift: ["--project", "--root", "--strict", "--explain", "--propose"],
 };
 
 function positiveNumber(raw: string | undefined, fallback: number, flag: string, integer: boolean): number {
@@ -55,7 +55,7 @@ Usage:
   pk-mcp outline <path> [--project <dir>] [--limit 150]
   pk-mcp range <path> <start> <end> [--project <dir>]
   pk-mcp refs <symbol> [--project <dir>] [--limit 25] [--path <rel>]
-  pk-mcp drift [--root <dir>] [--strict]`);
+  pk-mcp drift [--root <dir>] [--strict] [--explain] [--propose <file>]`);
     return;
   }
 
@@ -116,7 +116,11 @@ Usage:
     const scopePath = flags.get("--path");
     console.log(JSON.stringify(await findReferences(projectRoot, symbol, { limit, ...(scopePath ? { path: scopePath } : {}) }), null, 2));
   } else if (cmd === "drift") {
-    const report = checkRepoDrift(projectRoot);
+    const explain = boolFlags.has("--explain");
+    const proposePath = flags.get("--propose");
+    const report = proposePath !== undefined
+      ? proposeRecordDrift(projectRoot, proposePath, explain)
+      : checkRepoDrift(projectRoot, { explain });
     console.log(JSON.stringify(report, null, 2));
     if (boolFlags.has("--strict") && !report.valid) process.exitCode = 1;
   } else {

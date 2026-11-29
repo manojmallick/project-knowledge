@@ -587,6 +587,100 @@
    "filesBase64": {
     "docs/project/decisions/D-0001-x.md": "LS0tCmNvZGVfcmVmczoKICAtIHBhdGg6IHNyYy9hLnB5CiAgICB2ZXJpZmllZF9oYXNoOiBkZWFkYmVlZjAwMDAKLS0tCgojIEQK//4="
    }
+  },
+  {
+   "name": "symbol pin valid (Python function, inline JSON)",
+   "expectValid": true,
+   "files": {
+    "src/m.py": "def alpha():\n    return 10\n\ndef beta():\n    return 20\n",
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/m.py\", \"symbol\": \"alpha\", \"verified_hash\": \"c31119ea66e0\"}]\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "symbol pin survives unrelated sibling change (Python)",
+   "expectValid": true,
+   "files": {
+    "src/m.py": "# added header comment\n\ndef alpha():\n    return 10\n\ndef beta():\n    return 999\n",
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/m.py\", \"symbol\": \"alpha\", \"verified_hash\": \"c31119ea66e0\"}]\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "symbol pin detects change in pinned symbol body (Python)",
+   "expectValid": false,
+   "files": {
+    "src/m.py": "def alpha():\n    return 11\n\ndef beta():\n    return 20\n",
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/m.py\", \"symbol\": \"alpha\", \"verified_hash\": \"c31119ea66e0\"}]\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "symbol pin CRLF line endings normalized consistently",
+   "expectValid": true,
+   "files": {
+    "src/m.py": "def alpha():\r\n    return 10\r\n\r\ndef beta():\r\n    return 20\r\n",
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/m.py\", \"symbol\": \"alpha\", \"verified_hash\": \"c31119ea66e0\"}]\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "symbol pin valid (TypeScript arrow function, block YAML)",
+   "expectValid": true,
+   "files": {
+    "src/t.ts": "export const greet = (x: string) => {\n  return x;\n};\n\nexport function bye() {\n  return 0;\n}\n",
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs:\n  - path: src/t.ts\n    symbol: greet\n    verified_hash: a842675d1003\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "symbol pin valid with Parent.method (Python class method)",
+   "expectValid": true,
+   "files": {
+    "src/c.py": "class Alpha:\n    def save(self):\n        return 1\n\nclass Beta:\n    def save(self):\n        return 2\n",
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/c.py\", \"symbol\": \"Beta.save\", \"verified_hash\": \"f6520703678b\"}]\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "symbol pin fails closed on ambiguous bare method name",
+   "expectValid": false,
+   "files": {
+    "src/c.py": "class Alpha:\n    def save(self):\n        return 1\n\nclass Beta:\n    def save(self):\n        return 2\n",
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/c.py\", \"symbol\": \"save\", \"verified_hash\": \"89d7e5c65095\"}]\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "symbol pin detects missing symbol in existing file",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.py\", \"symbol\": \"does_not_exist\", \"verified_hash\": \"0c2863d70c1f\"}]\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "symbol pin rejects empty symbol string",
+   "expectValid": false,
+   "files": {
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.py\", \"symbol\": \"\", \"verified_hash\": \"0c2863d70c1f\"}]\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "mixed whole-file pin and symbol pin together in code_refs",
+   "expectValid": true,
+   "files": {
+    "src/m.py": "def alpha():\n    return 10\n",
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/a.py\", \"verified_hash\": \"0c2863d70c1f\"}, {\"path\": \"src/m.py\", \"symbol\": \"alpha\", \"verified_hash\": \"c31119ea66e0\"}]\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "symbol pin valid (Go method Receiver.Method)",
+   "expectValid": true,
+   "files": {
+    "src/s.go": "package main\n\ntype Engine struct{}\n\nfunc (e *Engine) Serve(path string) int {\n\treturn 200\n}\n",
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/s.go\", \"symbol\": \"Engine.Serve\", \"verified_hash\": \"7e17d336d98e\"}]\n---\n\n# D\n"
+   }
+  },
+  {
+   "name": "symbol pin valid (Rust function)",
+   "expectValid": true,
+   "files": {
+    "src/r.rs": "pub fn score_entry(v: i32) -> i32 {\n    v + 1\n}\n",
+    "docs/project/decisions/D-0001-x.md": "---\ncode_refs: [{\"path\": \"src/r.rs\", \"symbol\": \"score_entry\", \"verified_hash\": \"b618d9faaf37\"}]\n---\n\n# D\n"
+   }
   }
  ]
 }
