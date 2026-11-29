@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { sha256 } from "../dist/ast.js";
-import { checkRepoDrift, classifyTask } from "../dist/records.js";
+import { checkRepoDrift, classifyTask, parseCallerIntent } from "../dist/records.js";
 
 const SERVER_DIST = resolve("dist/index.js");
 const CLI_DIST = resolve("dist/cli.js");
@@ -1675,5 +1675,57 @@ test("Part B: checked counts code_refs references identically in Node and Python
     const pyOut = runPyDrift(root);
     assert.equal(nodeOut.checked, pyOut.checked, `${label}: Node checked=${nodeOut.checked} must match Python checked=${pyOut.checked}`);
     assert.equal(nodeOut.checked, expected, `${label}: expected ${expected} checked code_refs`);
+  }
+});
+
+test("Part B followup: table-driven caller-intent wording checks (positive and negative)", () => {
+  const cases = [
+    // Positive caller-intent phrasings (including singular "caller of" and "where X is invoked")
+    { query: "Who calls computeTax?", expected: ["computeTax"] },
+    { query: "Who calls Alpha.save() or Beta.save()?", expected: ["Alpha.save", "save", "Beta.save"] },
+    { query: "Who uses is_body_allowed_for_status_code?", expected: ["is_body_allowed_for_status_code"] },
+    { query: "Who invokes `#calculateRetryDelay`?", expected: ["#calculateRetryDelay"] },
+    { query: "Who references validateHeader?", expected: ["validateHeader"] },
+    { query: "What calls hashQueryKeyByOptions?", expected: ["hashQueryKeyByOptions"] },
+    { query: "What invokes send_from_directory in flask?", expected: ["send_from_directory"] },
+    { query: "Which functions use decodeBase64Url?", expected: ["decodeBase64Url"] },
+    { query: "Which methods call formatReply in this service?", expected: ["formatReply"] },
+    { query: "Which functions reference cleanPath in gin?", expected: ["cleanPath"] },
+    { query: "Callers of score_entry", expected: ["score_entry"] },
+    { query: "Trace every caller of splitRoutingPath", expected: ["splitRoutingPath"] },
+    { query: "Find the direct caller of normalize_item", expected: ["normalize_item"] },
+    { query: "List callers of solve_dependencies", expected: ["solve_dependencies"] },
+    { query: "Find all usages of get_load_dotenv", expected: ["get_load_dotenv"] },
+    { query: "Show references to QueryCache.build", expected: ["QueryCache.build", "build"] },
+    { query: "Where is formatReply called?", expected: ["formatReply"] },
+    { query: "Where is get_flat_models_from_fields used?", expected: ["get_flat_models_from_fields"] },
+    { query: "Where is cloneDeep called in ky?", expected: ["cloneDeep"] },
+    { query: "Show where detect_binary is invoked", expected: ["detect_binary"] },
+    { query: "Find where cleanPath is called in gin", expected: ["cleanPath"] },
+    { query: "Where are validateAndMerge and mergeHooks used?", expected: ["validateAndMerge", "mergeHooks"] },
+    { query: "Show where cloneDeep or mergeHooks are referenced", expected: ["cloneDeep", "mergeHooks"] },
+
+    // Negative phrasings that must NOT be routed as caller queries
+    { query: "", expected: null },
+    { query: "   ", expected: null },
+    { query: "Where is calculateBudget?", expected: null },
+    { query: "Where is cloneDeep defined?", expected: null },
+    { query: "Where is cleanPath implemented?", expected: null },
+    { query: "What does computeTax return?", expected: null },
+    { query: "How does decodeBase64Url work?", expected: null },
+    { query: "Which file defines splitRoutingPath?", expected: null },
+    { query: "Which module exports QueryClient?", expected: null },
+    { query: "Explain the memory usage of parseBuffer", expected: null },
+    { query: "How does a mutable reference to State behave?", expected: null },
+    { query: "When is detect_binary invoked during streaming?", expected: null },
+    { query: "Is send_from_directory safe with user paths?", expected: null },
+    { query: "What calls for strict drift checking in this repo?", expected: null },
+    { query: "How do callers pass options to normalizeRetryOptions?", expected: null },
+    { query: "Find the definition and implementation of hashQueryKeyByOptions", expected: null },
+    { query: "What arguments does get_load_dotenv take?", expected: null },
+  ];
+  assert.ok(cases.length >= 30, `expected >= 30 test phrasings, got ${cases.length}`);
+  for (const { query, expected } of cases) {
+    assert.deepEqual(parseCallerIntent(query), expected, `query=${JSON.stringify(query)}`);
   }
 });

@@ -560,7 +560,7 @@ export function classifyTask(query: string): "facts" | "behavior" | "evidence" |
 const CALLER_IGNORE_TOKENS = new Set([
   "this", "that", "these", "those", "it", "them", "function", "functions",
   "method", "methods", "class", "classes", "symbol", "symbols", "code", "file",
-  "the", "a", "an",
+  "the", "a", "an", "for", "with", "from", "into", "on", "at", "by", "to", "in", "of",
 ]);
 
 function expandTargetTokens(rawClause: string): string[] {
@@ -588,7 +588,7 @@ function expandTargetTokens(rawClause: string): string[] {
   return out;
 }
 
-/** Detect caller-intent queries such as "who calls X", "who uses X", "where is X called/used", or "callers of X". */
+/** Detect caller-intent queries such as "who calls X", "who uses X", "where is X called/used", "where X is invoked", or "caller(s) of X". */
 export function parseCallerIntent(query: string): string[] | null {
   const q = query.trim();
   if (!q) return null;
@@ -596,8 +596,9 @@ export function parseCallerIntent(query: string): string[] | null {
   const patterns = [
     new RegExp(`\\b(?:who|what)\\s+(?:calls?|uses?|invokes?|references?)\\s+${symClause}`, "i"),
     new RegExp(`\\bwhich\\s+(?:[a-z]+\\s+){1,2}?(?:calls?|uses?|invokes?|references?)\\s+${symClause}`, "i"),
-    new RegExp(`\\b(?:callers|usages|references)\\s+(?:of|to|for)\\s+${symClause}`, "i"),
+    new RegExp(`\\b(?:callers?|usages|references)\\s+(?:of|to|for)\\s+${symClause}`, "i"),
     new RegExp(`\\bwhere\\s+(?:is|are)\\s+${symClause}(?:\\s+[a-z0-9_./-]+){0,2}?\\s+(?:called|used|invoked|referenced)\\b`, "i"),
+    new RegExp(`\\bwhere\\s+${symClause}(?:\\s+[a-z0-9_./-]+){0,2}?\\s+(?:is|are)\\s+(?:called|used|invoked|referenced)\\b`, "i"),
   ];
   for (const re of patterns) {
     const m = re.exec(q);

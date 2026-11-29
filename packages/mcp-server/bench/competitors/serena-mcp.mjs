@@ -94,17 +94,24 @@ class SerenaClient {
   }
 }
 
+function addNamePathSegments(np, gotSyms) {
+  for (const rawSeg of String(np ?? "").split("/")) {
+    const seg = rawSeg.trim();
+    if (!seg) continue;
+    gotSyms.add(seg);
+    const base = seg.replace(/\[\d+\]$/, "");
+    if (base) gotSyms.add(base);
+  }
+}
+
 function collectSymbolLeavesFromFind(arr, allowedPath, gotPaths, gotSyms) {
   for (const item of arr) {
     const rp = item.relative_path;
     if (!allowedPath(rp)) continue;
     gotPaths.add(rp);
-    const np = String(item.name_path ?? "");
-    const leaf = np.split("/").pop();
-    if (leaf) gotSyms.add(leaf);
+    addNamePathSegments(item.name_path, gotSyms);
     for (const child of item.children ?? []) {
-      const cLeaf = String(child.name_path ?? "").split("/").pop();
-      if (cLeaf) gotSyms.add(cLeaf);
+      addNamePathSegments(child.name_path, gotSyms);
     }
   }
 }
@@ -118,9 +125,7 @@ async function collectRefs(refsObj, allowedPath, repoDir, gotPaths, gotSyms) {
       for (const item of items) {
         if (!isFileWrapper) {
           gotPaths.add(rp);
-          const np = String(item.name_path ?? "");
-          const leaf = np.split("/").pop();
-          if (leaf) gotSyms.add(leaf);
+          addNamePathSegments(item.name_path, gotSyms);
           const snippet = String(item.content_around_reference ?? "");
           const bl = item.body_location;
           if (bl && typeof bl.start_line === "number") {
@@ -292,4 +297,5 @@ export async function runSuite(specPath, outPath, label) {
 if (import.meta.url === `file://${process.argv[1]}`) {
   await runSuite(resolve(BENCH_DIR, "external-repos.json"), resolve(OUT_BASE, "results_set1_after/serena_complete_24.json"), "SERENA-SET1-AFTER");
   await runSuite(resolve(BENCH_DIR, "external-set2.json"), resolve(OUT_BASE, "results_set2/serena.json"), "SERENA-SET2");
+  await runSuite(resolve(BENCH_DIR, "external-set3.json"), resolve(OUT_BASE, "results_set3/serena.json"), "SERENA-SET3");
 }
