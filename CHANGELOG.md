@@ -4,6 +4,10 @@
 
 Hardening after an independent review of `50bea9e`. Behaviour changes are marked **Changed**.
 
+### Added
+- **Caller lookup:** `pk-mcp refs <symbol> [--limit 25] [--path <rel>]` lists callers, and `get_project_context` routes caller questions to the same lookup. It matches extracted call names, not resolved types, so a same-named function elsewhere can match. No new MCP tool.
+- **Pinned code:** `get_project_context` attaches code that a returned record pins in `code_refs`: a pinned symbol, or a whole file of up to 200 lines, within the token budget. Larger or over-budget code is outlined or named in `omitted`. Attached blocks carry `pinnedBy` and `hashVerified` (false when the pin is stale), and records list `verifiedCodeRefs`.
+
 ### Fixed
 - **Drift checks fail closed on near-miss frontmatter:** `--- # comment` fences, indented or nested `code_refs`, wrong-case keys, a line before the opening fence, lone-CR / NEL / U+2028 line endings, duplicate `verified_hash` keys and `.MD` files are now checked or rejected instead of being skipped (both checkers).
 - **Drift coverage:** records listed in `knowledge-project.json` and role paths in `PROJECT.md` are checked even outside `docs/project/`; a broken catalog fails the check.
@@ -36,6 +40,12 @@ Hardening after an independent review of `50bea9e`. Behaviour changes are marked
 ### Server hang (present since 0.1.0)
 - **Fixed:** indexing roughly 60 to 90 shell scripts containing heredocs or `case` froze the server. The bundled Bash grammar throws from inside WASM and the damaged runtime was reused. A runtime that throws is now discarded, a grammar is switched off after 20 failures, and such shell scripts go straight to the line-based extractor.
 - **Changed:** a file whose grammar fails is listed under `skippedFiles` and not retried until it changes (shell files are still indexed by the line-based extractor).
+
+### Benchmarks
+- **Head-to-head:** harnesses in `packages/mcp-server/bench/competitors/`, caller and paraphrase cases (`external-set2.json`, `external-set3.json`), and a [report](docs/benchmarks/head-to-head-2026-11.md) with raw results. Read its caveats before quoting it.
+- **Real-client harness:** `bench/client-bench.mjs` adds `--max-budget-usd`, `--strip-extra-markdown`, `--strip-paths` and `--seed-records-dir`; the new `bench/score-blind.mjs` grades answers blind and joins the results.
+- **Changed:** three external cases whose expectations did not match the pinned commits are corrected in `external-repos.json`.
+- **Changed:** the 1,000-file latency check times 11 warm lookups (median under 25 ms, slowest under 250 ms) instead of one.
 
 ### Corrected documentation
 - The 0.1.1 entry below says `sync_catalog.py` skips files over `256 KiB`; the limit for code files is `1 MiB`.
