@@ -21,6 +21,8 @@ Local TypeScript + Tree-sitter MCP server (`pk-mcp`), portable `project-records/
 - Symbol pins are verified by `pk-mcp drift` only (Python fails them, or defers them on request), and the indexer hang present since `0.1.0` is fixed: implemented and tested on Node `22` / Python `3.12` (macOS), committed on a branch, not pushed, code-reviewed or accepted.
 - `T7`/`T8` were run on `0b062e8` (6 per arm) and **failed** the pass rule: `T8` scored `1.33` with the server against `2.00` without; `T7` with the server stayed `6/6` full.
 - Held-out baseline (6 new record tasks, 3 runs per arm, code of `0b062e8`): `1.67` with the server and `1.67` without. `T8` is now a development case, not a test.
+- Rerun of the follow-up fix `614de4c` (on its own branch, 6 per arm): `HARMED` under `W-20261130-005`. Outside tasks `1.54` with the server, `1.88` without; pinned `1.75`/`1.75`; `T7` with the server `4/6` full. The owner accepted the verdict: `614de4c` is not merged; its branch is kept as a negative result (`W-20261130-008`).
+- The six held-out tasks are retired as a test. No further fix until the owner has seen a cause analysis.
 - Repository remains `PRIVATE` with GitHub Pages disabled while iterating after hardening (`Roadmap` `Acceptance: accepted` for `0.1.x` scope; npm publishing remains out of scope).
 
 ## Navigation
