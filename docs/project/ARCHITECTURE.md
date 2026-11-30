@@ -3,7 +3,7 @@ schema: "project-records/v1"
 kind: "architecture"
 id: "project-knowledge-architecture"
 updated: "2026-11-29"
-code_refs: [{"path": "packages/mcp-server/src/ast.ts", "verified_hash": "a542714a61a6"}, {"path": "packages/mcp-server/src/records.ts", "verified_hash": "d5c05dbe2248"}, {"path": "packages/mcp-server/src/index.ts", "verified_hash": "d0e7d1ae0ae6"}]
+code_refs: [{"path": "packages/mcp-server/src/ast.ts", "verified_hash": "a542714a61a6"}, {"path": "packages/mcp-server/src/records.ts", "verified_hash": "b9956380e4d8"}, {"path": "packages/mcp-server/src/index.ts", "verified_hash": "d0e7d1ae0ae6"}]
 ---
 
 # Architecture
@@ -25,3 +25,5 @@ All MCP file reads verify paths against `knowledge-project.json` or canonical pr
 The record grammar for `code_refs` is implemented twice (`records.ts` for the server and `pk-mcp drift`, `tools/check_record_drift.py` for dependency-free CI). `tools/drift-conformance.json` is the single statement of the expected verdicts; both test suites run every case, so the two parsers cannot drift apart unnoticed. Both fail closed: text that looks like a `code_refs` key but is not valid frontmatter is an error.
 
 Symbol pins (a `code_refs` entry with `symbol`) are the one exception: only `pk-mcp drift` and `get_project_context` verify them, through `pins.ts`. The Python checker has no parser and fails closed on them, or with `--defer-symbol-pins` lists them as deferred and unverified; whole-file pins work in both. Node also fails closed on a syntax error anywhere in the file, non-UTF-8 content, a missing or ambiguous symbol, and any unsupported language, including Bash (its grammar build crashes on heredocs and `case`). The pinned range includes decorators, annotations and Rust attributes, not doc comments.
+
+`drift --propose` never edits a record. It writes only inside `drift-proposals/`, through no symlink, and replaces nothing but an earlier proposal (both checkers).

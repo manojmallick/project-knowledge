@@ -5,7 +5,7 @@ Each decision/record may include in YAML frontmatter:
   code_refs: [{"path": "src/service.ts", "verified_hash": "a1b2c3d4e5f6"}]
 
 Usage:
-  python3 tools/check_record_drift.py --root . [--strict] [--explain] [--propose proposal.json] [--defer-symbol-pins]
+  python3 tools/check_record_drift.py --root . [--strict] [--explain] [--propose drift-proposals/<name>.json] [--defer-symbol-pins]
   python3 tools/check_record_drift.py --root . --refresh docs/project/decisions/D-0002.md
 
 Symbol pins (entries with "symbol") need a parser, which this script does not have: it fails them.
@@ -17,9 +17,10 @@ import hashlib
 import json
 import os
 import re
+import stat
 import sys
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 
 MAX_FILE_BYTES = 256 * 1024
@@ -55,6 +56,9 @@ SYMBOL_PIN_MESSAGE = (
     "symbol pin cannot be verified by the Python checker (it has no parser); "
     "`pk-mcp drift` is required: node packages/mcp-server/dist/cli.js drift --root <project> --strict"
 )
+PROPOSAL_DIR = "drift-proposals"
+PROPOSAL_SCHEMA = "record-drift-proposal/v1"
+MAX_PROPOSAL_BYTES = 16 * 1024 * 1024
 DEFERRED_MESSAGE = "deferred to `pk-mcp drift`; NOT verified by this checker"
 
 
@@ -761,39 +765,71 @@ def check_drift(root: Path, explain: bool = False, defer_symbol_pins: bool = Fal
     return report
 
 
-def write_proposal_file(root: Path, proposal_path_str: str, proposal_records: List[dict]) -> str:
+def _is_earlier_proposal(path: Path) -> bool:
+    try:
+        if path.stat().st_size > MAX_PROPOSAL_BYTES:
+            return False
+        data = json.loads(path.read_bytes().decode("utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(data, dict) and data.get("schema") == PROPOSAL_SCHEMA
+
+
+def _resolve_proposal_target(root: Path, proposal_path_str: str) -> Tuple[Path, str, bool]:
+    """A file safe to write: inside PROPOSAL_DIR, reached through no symlink, absent or an earlier proposal."""
     if not proposal_path_str or not proposal_path_str.strip():
         raise ValueError("Proposal output path must be non-empty")
     real_root = root.resolve()
-    out_path = Path(proposal_path_str)
-    if not out_path.is_absolute():
-        out_path = real_root / out_path
-    if out_path.is_symlink():
-        raise ValueError(f"Refusing to write proposal through symlink: {proposal_path_str}")
-    try:
-        rel_out = out_path.resolve().relative_to(real_root).as_posix()
-    except ValueError:
-        rel_out = None
-    # Compared case-insensitively: on macOS and Windows, "project.md" is PROJECT.md.
-    low = rel_out.lower() if rel_out is not None else None
-    if low is not None and (
-        low in {".", "project.md", "knowledge-project.json", "docs/project", ".git"}
-        or low.startswith(("docs/project/", ".git/"))
-    ):
-        raise ValueError(f"Proposal must not overwrite canonical records, catalog, or .git: {proposal_path_str}")
+    # Lexical normalisation only: nothing is followed until each component has been checked.
+    lexical = Path(os.path.normpath(real_root / proposal_path_str))
+    parts: Tuple[str, ...] = ()
+    # An absolute path may spell the root through a symlink (/var for /private/var on macOS).
+    for base in (real_root, Path(os.path.abspath(root))):
+        try:
+            parts = lexical.relative_to(base).parts
+            break
+        except ValueError:
+            continue
+    if len(parts) < 2 or parts[0] != PROPOSAL_DIR or ".." in parts:
+        raise ValueError(f"Proposals may only be written to a file inside {PROPOSAL_DIR}/: {proposal_path_str}")
+    current = real_root
+    exists = False
+    for index, part in enumerate(parts):
+        current = current / part
+        try:
+            mode = os.lstat(current).st_mode
+        except FileNotFoundError:
+            break
+        last = index == len(parts) - 1
+        if stat.S_ISLNK(mode):
+            raise ValueError(f"Refusing to write a proposal through a symlink: {proposal_path_str}")
+        if not last and not stat.S_ISDIR(mode):
+            raise ValueError(f"Not a directory on the proposal path: {proposal_path_str}")
+        if last:
+            if not stat.S_ISREG(mode) or not _is_earlier_proposal(current):
+                raise ValueError(f"Refusing to overwrite an existing file that is not an earlier proposal: {proposal_path_str}")
+            exists = True
+    return real_root.joinpath(*parts), "/".join(parts), exists
 
+
+def write_proposal_file(root: Path, proposal_path_str: str, proposal_records: List[dict]) -> str:
+    out_path, rel_out, exists = _resolve_proposal_target(root, proposal_path_str)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
-        "schema": "record-drift-proposal/v1",
+        "schema": PROPOSAL_SCHEMA,
         "generatedAt": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "applied": False,
         "requiresHumanReview": True,
         "staleRecords": proposal_records,
     }
-    tmp = out_path.with_name(out_path.name + ".proposal-tmp")
-    tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, out_path)
-    return rel_out if rel_out is not None else out_path.name
+    body = json.dumps(payload, indent=2) + "\n"
+    # Mode "x" fails rather than replace a file that appeared since the check.
+    target = out_path.with_name(f"{out_path.name}.proposal-tmp-{os.getpid()}") if exists else out_path
+    with open(target, "x", encoding="utf-8") as handle:
+        handle.write(body)
+    if exists:
+        os.replace(target, out_path)
+    return rel_out
 
 
 def main() -> None:
@@ -801,7 +837,7 @@ def main() -> None:
     parser.add_argument("--root", default=".", help="Project root directory")
     parser.add_argument("--strict", action="store_true", help="Exit nonzero if any stale, missing, or invalid code_refs exist")
     parser.add_argument("--explain", action="store_true", help="Include detailed per-reference hash verification explanations")
-    parser.add_argument("--propose", default=None, help="Write a non-destructive refresh proposal JSON to this file only")
+    parser.add_argument("--propose", default=None, help=f"Write a refresh proposal to a file inside {PROPOSAL_DIR}/ (never replaces anything but an earlier proposal)")
     parser.add_argument("--refresh", default=None, help="Relative path to record markdown file to refresh")
     parser.add_argument("--defer-symbol-pins", action="store_true",
                         help="List symbol pins as deferred (not verified) instead of failing; run `pk-mcp drift --strict` too")

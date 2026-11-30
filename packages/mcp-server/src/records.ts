@@ -1152,56 +1152,82 @@ function collectRepoDriftDetails(root: string, explain = false) {
   };
 }
 
-function writeDriftProposalFile(realRoot: string, proposalPathStr: string, proposalRecords: ProposalRecordEntry[]): string {
+/** The only directory a proposal may be written into, and the marker that makes a file replaceable. */
+export const PROPOSAL_DIR = "drift-proposals";
+const PROPOSAL_SCHEMA = "record-drift-proposal/v1";
+const MAX_PROPOSAL_BYTES = 16 * 1024 * 1024;
+
+function isEarlierProposal(abs: string): boolean {
+  try {
+    if (statSync(abs).size > MAX_PROPOSAL_BYTES) return false;
+    const parsed = JSON.parse(readFileSync(abs, "utf8")) as { schema?: unknown } | null;
+    return parsed?.schema === PROPOSAL_SCHEMA;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolve a proposal path to a file that is safe to write: inside PROPOSAL_DIR, reached through no
+ * symlink, and either absent or an earlier proposal.
+ */
+function resolveProposalTarget(root: string, realRoot: string, proposalPathStr: string) {
   if (!proposalPathStr || !proposalPathStr.trim()) {
     throw new Error("Proposal output path must be non-empty");
   }
-  const outPath = isAbsolute(proposalPathStr) ? resolve(proposalPathStr) : resolve(realRoot, proposalPathStr);
-  try {
-    if (lstatSync(outPath).isSymbolicLink()) {
-      throw new Error(`Refusing to write proposal through symlink: ${proposalPathStr}`);
-    }
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException | undefined)?.code !== "ENOENT") throw err;
+  // Lexical normalisation only: nothing is followed until each component has been checked.
+  const lexical = resolve(realRoot, proposalPathStr);
+  let rel = relative(realRoot, lexical);
+  // An absolute path may spell the root through a symlink (/var for /private/var on macOS).
+  if (rel.startsWith("..") && isAbsolute(proposalPathStr)) rel = relative(resolve(root), lexical);
+  const parts = rel.split(sep);
+  if (isAbsolute(rel) || parts.length < 2 || parts[0] !== PROPOSAL_DIR || parts.includes("..")) {
+    throw new Error(`Proposals may only be written to a file inside ${PROPOSAL_DIR}/: ${proposalPathStr}`);
   }
-  const relOutRaw = relative(realRoot, outPath).split(sep).join("/");
-  const insideRoot = relOutRaw === "" || (!relOutRaw.startsWith("..") && !isAbsolute(relOutRaw));
-  if (insideRoot) {
-    // Reject symlinks on any existing ancestor inside the repo root and protect canonical records.
-    let curr = realRoot;
-    for (const part of relOutRaw.split("/").filter(Boolean)) {
-      curr = resolve(curr, part);
-      try {
-        if (lstatSync(curr).isSymbolicLink()) {
-          throw new Error(`Refusing to write proposal through symlink: ${proposalPathStr}`);
-        }
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException | undefined)?.code !== "ENOENT") throw err;
-        break;
+  let current = realRoot;
+  let exists = false;
+  for (let i = 0; i < parts.length; i++) {
+    current = resolve(current, parts[i]);
+    let stat: Stats;
+    try {
+      stat = lstatSync(current);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+      break;
+    }
+    const last = i === parts.length - 1;
+    if (stat.isSymbolicLink()) throw new Error(`Refusing to write a proposal through a symlink: ${proposalPathStr}`);
+    if (!last && !stat.isDirectory()) throw new Error(`Not a directory on the proposal path: ${proposalPathStr}`);
+    if (last) {
+      if (!stat.isFile() || !isEarlierProposal(current)) {
+        throw new Error(`Refusing to overwrite an existing file that is not an earlier proposal: ${proposalPathStr}`);
       }
-    }
-    // Compared case-insensitively: on macOS and Windows, "project.md" is PROJECT.md.
-    const low = relOutRaw.toLowerCase();
-    if (
-      ["", ".", "project.md", "knowledge-project.json", "docs/project", ".git"].includes(low) ||
-      low.startsWith("docs/project/") ||
-      low.startsWith(".git/")
-    ) {
-      throw new Error(`Proposal must not overwrite canonical records, catalog, or .git: ${proposalPathStr}`);
+      exists = true;
     }
   }
-  mkdirSync(dirname(outPath), { recursive: true });
+  return { abs: resolve(realRoot, ...parts), rel: parts.join("/"), exists };
+}
+
+function writeDriftProposalFile(root: string, realRoot: string, proposalPathStr: string, proposalRecords: ProposalRecordEntry[]): string {
+  const target = resolveProposalTarget(root, realRoot, proposalPathStr);
+  mkdirSync(dirname(target.abs), { recursive: true });
   const payload = {
-    schema: "record-drift-proposal/v1",
+    schema: PROPOSAL_SCHEMA,
     generatedAt: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
     applied: false,
     requiresHumanReview: true,
     staleRecords: proposalRecords,
   };
-  const tmpPath = `${outPath}.proposal-tmp-${process.pid}`;
-  writeFileSync(tmpPath, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
-  renameSync(tmpPath, outPath);
-  return insideRoot ? relOutRaw : posix.basename(outPath.split(sep).join("/"));
+  const body = `${JSON.stringify(payload, null, 2)}\n`;
+  if (!target.exists) {
+    // "wx" fails rather than replace a file that appeared since the check.
+    writeFileSync(target.abs, body, { encoding: "utf8", flag: "wx" });
+  } else {
+    const tmpPath = `${target.abs}.proposal-tmp-${process.pid}`;
+    writeFileSync(tmpPath, body, { encoding: "utf8", flag: "wx" });
+    renameSync(tmpPath, target.abs);
+  }
+  return target.rel;
 }
 
 export function checkRepoDrift(root: string, opts?: { explain?: boolean }) {
@@ -1210,7 +1236,7 @@ export function checkRepoDrift(root: string, opts?: { explain?: boolean }) {
 
 export function proposeRecordDrift(root: string, proposalPathStr: string, explain = false) {
   const details = collectRepoDriftDetails(root, explain);
-  const proposalFile = writeDriftProposalFile(details.realRoot, proposalPathStr, details.proposalRecords);
+  const proposalFile = writeDriftProposalFile(root, details.realRoot, proposalPathStr, details.proposalRecords);
   return {
     ...details.report,
     proposalFile,

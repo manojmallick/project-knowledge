@@ -507,14 +507,95 @@ class TestSymbolPinsExplainPropose(unittest.TestCase):
     def test_propose_writes_a_proposal_and_leaves_records_alone(self):
         self.pin(dict(self.file_pin, verified_hash="000000000000"))
         before = self.record.read_bytes()
-        res = self.run_cli("--propose", "proposal.json")
+        res = self.run_cli("--propose", "drift-proposals/proposal.json")
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(self.record.read_bytes(), before)
-        proposal = json.loads((self.root / "proposal.json").read_text(encoding="utf-8"))
+        proposal = json.loads((self.root / "drift-proposals/proposal.json").read_text(encoding="utf-8"))
         self.assertEqual((proposal["schema"], proposal["applied"], proposal["requiresHumanReview"]),
                          ("record-drift-proposal/v1", False, True))
         change = proposal["staleRecords"][0]["changes"][0]
         self.assertEqual((change["status"], change["proposedHash"]), ("stale_hash", self.file_pin["verified_hash"]))
+
+    def tree(self):
+        """Every file and symlink under the project, so "nothing was touched" can be asserted exactly."""
+        out = {}
+        for base, dirs, files in os.walk(self.root):
+            for name in sorted(dirs + files):
+                path = Path(base) / name
+                if path.is_symlink():
+                    out[str(path)] = "-> " + os.readlink(path)
+                elif path.is_file():
+                    out[str(path)] = path.read_bytes()
+        return out
+
+    def assert_refused(self, target, why):
+        before = self.tree()
+        res = self.run_cli("--propose", target)
+        self.assertEqual(res.returncode, 1, f"{why}: {target!r} must be refused: {res.stdout[:160]}")
+        self.assertEqual(self.tree(), before, f"{why}: {target!r} changed the project")
+
+    def stale(self, **files):
+        self.pin(dict(self.file_pin, verified_hash="000000000000"))
+        (self.root / "drift-proposals").mkdir(exist_ok=True)
+        for name, text in files.items():
+            (self.root / "drift-proposals" / name).write_text(text, encoding="utf-8")
+
+    def test_propose_writes_only_inside_the_proposal_directory(self):
+        self.stale()
+        for target in ("proposal.json", "src/new.json", "drift-proposals", "Drift-Proposals/p.json"):
+            with self.subTest(target):
+                self.assert_refused(target, "outside the proposal directory")
+        for target in ("drift-proposals/2026/p.json", str(self.root / "drift-proposals/absolute.json")):
+            self.assertEqual(self.run_cli("--propose", target).returncode, 0, target)
+
+    def test_propose_never_overwrites_a_source_file_or_record(self):
+        self.stale(**{"script.py": "keep = 1\n", "record.md": "# keep\n",
+                      "data.json": '{"schema":"something-else/v1"}\n', "broken.json": '{"schema":"record-drift-proposal/v1"'})
+        for target in ("src/a.py", "docs/project/decisions/D-0001-x.md", "drift-proposals/script.py",
+                       "drift-proposals/record.md", "drift-proposals/data.json", "drift-proposals/broken.json"):
+            with self.subTest(target):
+                self.assert_refused(target, "existing file")
+
+    def test_propose_refuses_path_traversal(self):
+        self.stale()
+        outside = Path(str(self.root) + "-escape.json")
+        self.addCleanup(lambda: outside.unlink() if outside.exists() else None)
+        for target in ("drift-proposals/../PROJECT.md", "drift-proposals/../src/a.py", "drift-proposals/../new.json",
+                       f"drift-proposals/../../{outside.name}", f"../{outside.name}", str(outside)):
+            with self.subTest(target):
+                self.assert_refused(target, "path traversal")
+                self.assertFalse(outside.exists())
+
+    def test_propose_refuses_symlinks_at_every_level(self):
+        self.stale()
+        proposals = self.root / "drift-proposals"
+        (proposals / "to-record.json").symlink_to(self.root / "PROJECT.md")
+        (proposals / "to-src").symlink_to(self.root / "src")
+        (proposals / "dangling.json").symlink_to(proposals / "absent.json")
+        for target in ("drift-proposals/to-record.json", "drift-proposals/to-src/new.json", "drift-proposals/dangling.json"):
+            with self.subTest(target):
+                self.assert_refused(target, "symlink")
+        for child in proposals.iterdir():
+            child.unlink()
+        proposals.rmdir()
+        proposals.symlink_to(self.root / "docs/project")
+        self.assert_refused("drift-proposals/new.json", "the proposal directory is itself a symlink")
+
+    def test_propose_treats_a_case_variant_filename_as_the_file_it_really_is(self):
+        self.stale(**{"Notes.json": '{"keep":true}\n'})
+        case_insensitive = (self.root / "project.md").exists()
+        for target in ("project.md", "SRC/A.PY", "Docs/Project/decisions/d-0001-x.md"):
+            with self.subTest(target):
+                self.assert_refused(target, "case variant")
+        res = self.run_cli("--propose", "drift-proposals/notes.json")
+        self.assertEqual(res.returncode, 1 if case_insensitive else 0)
+        self.assertEqual((self.root / "drift-proposals/Notes.json").read_text(encoding="utf-8"), '{"keep":true}\n')
+
+    def test_propose_replaces_an_earlier_proposal(self):
+        self.stale()
+        for _ in range(2):
+            self.assertEqual(self.run_cli("--propose", "drift-proposals/p.json").returncode, 0)
+        self.assertEqual([p.name for p in (self.root / "drift-proposals").iterdir()], ["p.json"])
 
     def test_propose_refuses_to_overwrite_records_catalog_and_git(self):
         self.pin(dict(self.file_pin, verified_hash="000000000000"))

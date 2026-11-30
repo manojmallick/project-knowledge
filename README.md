@@ -30,7 +30,7 @@ npm test
 Verify the Python tools and canonical records from the repository root:
 
 ```sh
-cd ..
+cd ../..
 python3 -m unittest tools/test_python_tools.py -v
 python3 -m unittest discover -s tools/maintain-project-records/scripts -p "test_*.py" -v
 python3 tools/maintain-project-records/scripts/project_records.py validate --root .

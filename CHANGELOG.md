@@ -27,7 +27,8 @@ Hardening after an independent review of `50bea9e`. Behaviour changes are marked
 ### Symbol pins
 - **Changed:** only `pk-mcp drift` verifies `code_refs` symbol pins. `tools/check_record_drift.py` fails closed on them, and `--refresh` no longer writes a hash for one.
 - **Added:** `tools/check_record_drift.py --defer-symbol-pins` (off by default) lists symbol pins as deferred and unverified.
-- **Fixed:** `--propose` could overwrite `PROJECT.md` when spelled in another case (both checkers), and `knowledge-project.json` (Python).
+- **Changed:** `--propose` writes only inside `drift-proposals/` and never replaces an existing file unless it is an earlier proposal (both checkers). A path outside that directory, previously accepted, is now an error.
+- **Fixed:** `--propose` could overwrite any existing file, including source code, and could write outside the project.
 - **Fixed:** symbol ranges now come from real parsers, replacing a line scanner in both checkers that could end a symbol early (regex literals, Rust lifetimes, multi-line signatures, decorators), so edits inside a pinned symbol went unreported.
 - **Changed:** Bash symbol pins, files with syntax errors and non-UTF-8 files fail closed.
 - The shared corpus has 211 cases; `expectValidPython` records where the Python verdict differs.

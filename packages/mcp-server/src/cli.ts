@@ -55,7 +55,7 @@ Usage:
   pk-mcp outline <path> [--project <dir>] [--limit 150]
   pk-mcp range <path> <start> <end> [--project <dir>]
   pk-mcp refs <symbol> [--project <dir>] [--limit 25] [--path <rel>]
-  pk-mcp drift [--root <dir>] [--strict] [--explain] [--propose <file>]`);
+  pk-mcp drift [--root <dir>] [--strict] [--explain] [--propose drift-proposals/<name>.json]`);
     return;
   }
 

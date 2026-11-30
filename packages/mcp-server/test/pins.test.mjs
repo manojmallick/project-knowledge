@@ -4,7 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -96,11 +96,11 @@ test("drift --propose writes a reviewable proposal, changes no record, and its h
   const record = join(dir, "docs/project/decisions/D-0001-x.md");
   try {
     const before = readFileSync(record);
-    const { code, json } = drift(dir, "--propose", "proposal.json");
+    const { code, json } = drift(dir, "--propose", "drift-proposals/proposal.json");
     assert.equal(code, 0);
-    assert.deepEqual([json.applied, json.modifiedRecords, json.proposalFile], [false, [], "proposal.json"]);
+    assert.deepEqual([json.applied, json.modifiedRecords, json.proposalFile], [false, [], "drift-proposals/proposal.json"]);
     assert.deepEqual(readFileSync(record), before);
-    const proposal = JSON.parse(readFileSync(join(dir, "proposal.json"), "utf8"));
+    const proposal = JSON.parse(readFileSync(join(dir, "drift-proposals/proposal.json"), "utf8"));
     assert.deepEqual([proposal.schema, proposal.applied, proposal.requiresHumanReview], ["record-drift-proposal/v1", false, true]);
     const [entry] = proposal.staleRecords;
     assert.deepEqual(
@@ -118,8 +118,8 @@ test("drift --propose writes a reviewable proposal, changes no record, and its h
 test("drift --propose proposes nothing automatically for a symbol it cannot resolve", () => {
   const dir = project([{ path: "src/save.ts", symbol: "load", verified_hash: "0123456789ab" }]);
   try {
-    drift(dir, "--propose", "proposal.json");
-    const [change] = JSON.parse(readFileSync(join(dir, "proposal.json"), "utf8")).staleRecords[0].changes;
+    drift(dir, "--propose", "drift-proposals/proposal.json");
+    const [change] = JSON.parse(readFileSync(join(dir, "drift-proposals/proposal.json"), "utf8")).staleRecords[0].changes;
     assert.deepEqual([change.status, change.proposedHash, change.canAutoPropose], ["missing_symbol", null, false]);
   } finally {
     cleanup(dir);
@@ -141,6 +141,123 @@ test("drift --propose refuses to overwrite records, the catalog, .git or a symli
       assert.equal(res.code, 1, `${target} must be refused`);
       assert.deepEqual(snapshot(), before, `${target} changed a protected file`);
     }
+  } finally {
+    cleanup(dir);
+  }
+});
+
+/** Every file and symlink under the project, so "nothing was touched" can be asserted exactly. */
+function tree(dir, base = dir, out = {}) {
+  for (const name of readdirSync(dir).sort()) {
+    const abs = join(dir, name);
+    const st = lstatSync(abs);
+    if (st.isSymbolicLink()) out[abs.slice(base.length)] = `-> ${readlinkSync(abs)}`;
+    else if (st.isDirectory()) tree(abs, base, out);
+    else out[abs.slice(base.length)] = readFileSync(abs, "utf8");
+  }
+  return out;
+}
+
+const staleProject = extra => project([{ ...savePin, verified_hash: "000000000000" }], extra);
+
+function assertRefused(dir, target, why) {
+  const before = tree(dir);
+  const res = drift(dir, "--propose", target);
+  assert.equal(res.code, 1, `${why}: '${target}' must be refused, got ${JSON.stringify(res.json)?.slice(0, 160)}`);
+  assert.deepEqual(tree(dir), before, `${why}: '${target}' changed the project`);
+}
+
+test("drift --propose writes only inside drift-proposals/", () => {
+  const dir = staleProject();
+  try {
+    for (const target of ["proposal.json", "docs/proposal.json", "src/new.json", "drift-proposals", "Drift-Proposals/p.json"]) {
+      assertRefused(dir, target, "outside the proposal directory");
+    }
+    assert.equal(drift(dir, "--propose", "drift-proposals/2026/p.json").code, 0, "a nested new file is allowed");
+    assert.equal(drift(dir, "--propose", join(dir, "drift-proposals/absolute.json")).code, 0, "an absolute path inside is allowed");
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("drift --propose never overwrites an existing source file or record", () => {
+  const dir = staleProject({
+    "drift-proposals/script.ts": "export const keep = 1;\n",
+    "drift-proposals/record.md": "---\nstatus: accepted\n---\n# keep\n",
+    "drift-proposals/data.json": '{"schema":"something-else/v1"}\n',
+    "drift-proposals/broken.json": '{"schema":"record-drift-proposal/v1"',
+  });
+  try {
+    for (const target of ["src/save.ts", "docs/project/decisions/D-0001-x.md", "PROJECT.md", "knowledge-project.json"]) {
+      assertRefused(dir, target, "existing file outside the directory");
+    }
+    for (const name of ["script.ts", "record.md", "data.json", "broken.json"]) {
+      assertRefused(dir, `drift-proposals/${name}`, "existing file without the proposal marker");
+    }
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("drift --propose refuses path traversal", () => {
+  const dir = staleProject();
+  const outside = `${dir}-escape.json`;
+  try {
+    for (const target of [
+      "drift-proposals/../PROJECT.md", "drift-proposals/../src/save.ts", "drift-proposals/../new.json",
+      `drift-proposals/../../${outside.split("/").pop()}`, `../${outside.split("/").pop()}`, outside,
+    ]) {
+      assertRefused(dir, target, "path traversal");
+      assert.equal(existsSync(outside), false, `'${target}' created a file outside the project`);
+    }
+  } finally {
+    cleanup(dir);
+    rmSync(outside, { force: true });
+  }
+});
+
+test("drift --propose refuses symlinks at every level", () => {
+  const dir = staleProject({ "drift-proposals/keep.txt": "x\n" });
+  const linkedDir = staleProject();
+  try {
+    symlinkSync(join(dir, "PROJECT.md"), join(dir, "drift-proposals/to-record.json"));
+    symlinkSync(join(dir, "src"), join(dir, "drift-proposals/to-src"));
+    symlinkSync(join(dir, "drift-proposals/absent.json"), join(dir, "drift-proposals/dangling.json"));
+    for (const target of ["drift-proposals/to-record.json", "drift-proposals/to-src/new.json", "drift-proposals/dangling.json"]) {
+      assertRefused(dir, target, "symlink");
+    }
+    symlinkSync(join(linkedDir, "docs/project"), join(linkedDir, "drift-proposals"));
+    assertRefused(linkedDir, "drift-proposals/new.json", "the proposal directory is itself a symlink");
+  } finally {
+    cleanup(dir);
+    cleanup(linkedDir);
+  }
+});
+
+test("drift --propose treats a case-variant filename as the file it really is", () => {
+  const dir = staleProject({ "drift-proposals/Notes.json": '{"keep":true}\n' });
+  try {
+    const caseInsensitive = existsSync(join(dir, "project.md"));
+    for (const target of ["project.md", "SRC/SAVE.TS", "Docs/Project/decisions/d-0001-x.md"]) assertRefused(dir, target, "case variant");
+    const res = drift(dir, "--propose", "drift-proposals/notes.json");
+    // Same file on macOS and Windows (refused); a different, new file on a case-sensitive filesystem.
+    assert.equal(res.code, caseInsensitive ? 1 : 0);
+    assert.equal(readFileSync(join(dir, "drift-proposals/Notes.json"), "utf8"), '{"keep":true}\n');
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("drift --propose replaces an earlier proposal", () => {
+  const dir = staleProject();
+  const out = join(dir, "drift-proposals/p.json");
+  try {
+    assert.equal(drift(dir, "--propose", "drift-proposals/p.json").code, 0);
+    writeFileSync(join(dir, "src/save.ts"), SAVE.replace("write(id, name);", "write(name);"));
+    assert.equal(drift(dir, "--propose", "drift-proposals/p.json").code, 0);
+    const [change] = JSON.parse(readFileSync(out, "utf8")).staleRecords[0].changes;
+    assert.equal(change.proposedHash, digest(SAVE.replace("write(id, name);", "write(name);").trimEnd()));
+    assert.deepEqual(readdirSync(join(dir, "drift-proposals")), ["p.json"], "no temporary file is left behind");
   } finally {
     cleanup(dir);
   }

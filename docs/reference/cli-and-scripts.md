@@ -13,7 +13,7 @@ node packages/mcp-server/dist/cli.js context --query "<text>" [--project .] [--b
 node packages/mcp-server/dist/cli.js outline <path> [--project .] [--limit 150]
 node packages/mcp-server/dist/cli.js range <path> <start> <end> [--project .]
 node packages/mcp-server/dist/cli.js refs <symbol> [--project .] [--limit 25] [--path <rel>]
-node packages/mcp-server/dist/cli.js drift [--root .] [--strict]
+node packages/mcp-server/dist/cli.js drift [--root .] [--strict] [--explain] [--propose drift-proposals/<name>.json]
 ```
 
 Unknown options are an error (exit 1), so a misspelled `--strict` cannot pass silently. `--budget` and `--limit` must be positive numbers and `<start>`/`<end>` whole line numbers. `refs` returns `{ file, enclosingSymbol, line }` entries by inverting extracted call names across the catalog (`--path` optionally scopes to a catalogued file or prefix and uses relative paths only in errors); matching is name-based rather than type-resolved, so same-named methods from unrelated classes can match. `drift` reports checked `code_refs` references (matching `tools/check_record_drift.py`) and lists uncommitted edits to referenced files under `warnings`; warnings do not change the verdict.
@@ -61,7 +61,7 @@ Both this script and `pk-mcp drift` must give the verdicts recorded in `tools/dr
 - **`--defer-symbol-pins`:** symbol pins are listed under `deferred`, left out of `checked`, and announced on stderr as not verified. A missing file, unsafe path, empty symbol or short hash still fails. Whole-file pins are checked exactly as without the flag. It cannot be combined with `--refresh`.
 - `--refresh` leaves symbol entries unchanged, lists them under `skippedSymbolPins` and exits 1.
 
-`--propose <file>` (both checkers) never writes over `PROJECT.md`, `docs/project/`, `knowledge-project.json`, `.git` or a symlink, in any letter case. It does not protect other existing files, so give it a new file name.
+`--propose <file>` (both checkers) writes only to a file inside `drift-proposals/` under the project root, for example `--propose drift-proposals/2026-11-30.json`. A relative path is read from the project root. It refuses anything outside that directory (including `..` and another letter case of the directory name), any symlink on the way, and any existing file unless it is an earlier proposal, recognised by `"schema": "record-drift-proposal/v1"`.
 
 ```sh
 python3 tools/check_record_drift.py --root . --strict
