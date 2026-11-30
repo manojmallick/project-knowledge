@@ -25,6 +25,8 @@ Local TypeScript + Tree-sitter MCP server (`pk-mcp`), portable `project-records/
 - The six held-out tasks are retired as a test. Cause analysis of 24 lost points (`W-20261130-010`): 17 received but not used, 5 never received, 2 rubric or grader (both `T7`), 0 stopped early. No further fix until the owner has reviewed it.
 - Repository remains `PRIVATE` with GitHub Pages disabled while iterating after hardening (`Roadmap` `Acceptance: accepted` for `0.1.x` scope; npm publishing remains out of scope).
 
+Commit ids cited in these records predate a history rewrite; `W-20261130-011` maps them.
+
 ## Navigation
 
 [Scope](docs/project/SCOPE.md) · [Architecture](docs/project/ARCHITECTURE.md) · [Roadmap](docs/project/ROADMAP.md) · [Decisions](docs/project/DECISIONS.md) · [Worklog](docs/project/work/2026-11.md) · [Worklog part 2](docs/project/work/2026-11-part-2.md)
