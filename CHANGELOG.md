@@ -7,11 +7,15 @@ Hardening after an independent review of `50bea9e`. Behaviour changes are marked
 ### Added
 - **Caller lookup:** `pk-mcp refs <symbol> [--limit 25] [--path <rel>]` lists callers, and `get_project_context` routes caller questions to the same lookup. It matches extracted call names, not resolved types, so a same-named function elsewhere can match. No new MCP tool.
 - **Pinned code:** `get_project_context` attaches code that a returned record pins in `code_refs`: a pinned symbol, or a whole file of up to 200 lines, within the token budget. Larger or over-budget code is outlined or named in `omitted`. Attached blocks carry `pinnedBy` and `hashVerified` (false when the pin is stale), and records list `verifiedCodeRefs`.
+- **Symbol pins:** a `code_refs` entry can name a `symbol`, which pins that symbol's lines instead of the whole file. `pk-mcp drift` verifies it with a real parser (TypeScript, JavaScript, Python, Go, Rust, Java, C, C++). Bash symbol pins, files with syntax errors and non-UTF-8 files fail closed.
+- **`drift --explain`** (`pk-mcp` and `tools/check_record_drift.py`): lists each reference with its status, recorded hash and current hash (the Python checker cannot compute a symbol pin's current hash).
+- **`drift --propose drift-proposals/<name>.json`** (both checkers): writes proposed hash refreshes to a file for human review. It changes no record, writes only inside `drift-proposals/`, and replaces an existing file only if that file is an earlier proposal.
+- **`tools/check_record_drift.py --defer-symbol-pins`** (off by default): lists symbol pins as deferred and unverified.
 
 ### Fixed
 - **Drift checks fail closed on near-miss frontmatter:** `--- # comment` fences, indented or nested `code_refs`, wrong-case keys, a line before the opening fence, lone-CR / NEL / U+2028 line endings, duplicate `verified_hash` keys and `.MD` files are now checked or rejected instead of being skipped (both checkers).
 - **Drift coverage:** records listed in `knowledge-project.json` and role paths in `PROJECT.md` are checked even outside `docs/project/`; a broken catalog fails the check.
-- **Checker parity:** `tools/check_record_drift.py` now verifies declared `evidence` files and exits 2 for a missing `--root`; both checkers are tested against the shared corpus `tools/drift-conformance.json` (76 cases).
+- **Checker parity:** `tools/check_record_drift.py` now verifies declared `evidence` files and exits 2 for a missing `--root`; both checkers are tested against the shared corpus `tools/drift-conformance.json` (211 cases; `expectValidPython` records where the Python verdict differs).
 - **`sync_catalog.py` no longer empties the catalog** on a missing, misspelled, hidden or malformed `sourceRoots`, or with `--max-files 0`; it writes atomically and only when something changed.
 - **`egm_review.py` verdict parsing** no longer reads an echoed earlier round, a code fence or a quoted example as the verdict; the documented positional `<spec.md>` form now works.
 - **`--refresh`** keeps extra fields on `code_refs` items and CRLF line endings, and is a no-op when hashes are current.
@@ -21,21 +25,13 @@ Hardening after an independent review of `50bea9e`. Behaviour changes are marked
 - **Docs site** only loads the pages in its own list.
 
 ### Changed
+- **A `symbol` key in `code_refs` is now a symbol pin.** Before, it was ignored and the whole file's hash was checked, so `pk-mcp drift` will normally report a hash recorded that way as stale. `tools/check_record_drift.py` has no parser: it fails such an entry unless `--defer-symbol-pins` is given, and `--refresh` leaves the entry unchanged.
 - **`pk-mcp` rejects unknown options** and non-numeric `--budget` / `--limit` (previously ignored).
 - **MCP tools reject wrong argument types** (previously coerced or ignored).
 - **`pk-mcp drift` no longer fails on uncommitted edits** to a referenced file when the hash is correct; they are listed under `warnings`. `get_project_context` still marks such records `stale`.
 - **`sync_catalog.py` defaults `--root` to the current directory** (was the repository containing the script) and adds `--check` and `--allow-empty`.
 - **Server instructions** now recommend `dedup=true` only while earlier results are still in context.
 - **`omitted`** lists at most 6 entries plus `more_omitted:N`.
-
-### Symbol pins
-- **Changed:** only `pk-mcp drift` verifies `code_refs` symbol pins. `tools/check_record_drift.py` fails closed on them, and `--refresh` no longer writes a hash for one.
-- **Added:** `tools/check_record_drift.py --defer-symbol-pins` (off by default) lists symbol pins as deferred and unverified.
-- **Changed:** `--propose` writes only inside `drift-proposals/` and never replaces an existing file unless it is an earlier proposal (both checkers). A path outside that directory, previously accepted, is now an error.
-- **Fixed:** `--propose` could overwrite any existing file, including source code, and could write outside the project.
-- **Fixed:** symbol ranges now come from real parsers, replacing a line scanner in both checkers that could end a symbol early (regex literals, Rust lifetimes, multi-line signatures, decorators), so edits inside a pinned symbol went unreported.
-- **Changed:** Bash symbol pins, files with syntax errors and non-UTF-8 files fail closed.
-- The shared corpus has 211 cases; `expectValidPython` records where the Python verdict differs.
 
 ### Server hang (present since 0.1.0)
 - **Fixed:** indexing roughly 60 to 90 shell scripts containing heredocs or `case` froze the server. The bundled Bash grammar throws from inside WASM and the damaged runtime was reused. A runtime that throws is now discarded, a grammar is switched off after 20 failures, and such shell scripts go straight to the line-based extractor.
