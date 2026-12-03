@@ -6,7 +6,7 @@ Hardening after an independent review of `50bea9e`. Behaviour changes are marked
 
 ### Added
 - **Caller lookup:** `pk-mcp refs <symbol> [--limit 25] [--path <rel>]` lists callers, and `get_project_context` routes caller questions to the same lookup. It matches extracted call names, not resolved types, so a same-named function elsewhere can match. No new MCP tool.
-- **Pinned code:** `get_project_context` attaches code that a returned record pins in `code_refs`: a pinned symbol, or a whole file of up to 200 lines, within the token budget. Larger or over-budget code is outlined or named in `omitted`. Attached blocks carry `pinnedBy` and `hashVerified` (false when the pin is stale), and records list `verifiedCodeRefs`.
+- **Pinned code:** `get_project_context` attaches code that a returned record pins in `code_refs`: a pinned symbol, or a whole file of up to 200 lines, within the token budget. Larger or over-budget code is outlined, and always named in `omitted` (`pinned_symbol_exceeds_budget`, `pinned_code_exceeds_budget`, or `pinned_code_unreadable`), including when other code from the same file is attached. Attached blocks and outlines carry `pinnedBy` and `hashVerified`; under a pin that no longer verifies they also carry `stale: true` and `pinStatus` (`stale_hash` or `short_hash`) before the code, and the record's `staleReasons` names each such attachment. Records list `verifiedCodeRefs`.
 - **Symbol pins:** a `code_refs` entry can name a `symbol`, which pins that symbol's lines instead of the whole file. `pk-mcp drift` verifies it with a real parser (TypeScript, JavaScript, Python, Go, Rust, Java, C, C++). Bash symbol pins, files with syntax errors and non-UTF-8 files fail closed.
 - **`drift --explain`** (`pk-mcp` and `tools/check_record_drift.py`): lists each reference with its status, recorded hash and current hash (the Python checker cannot compute a symbol pin's current hash).
 - **`drift --propose drift-proposals/<name>.json`** (both checkers): writes proposed hash refreshes to a file for human review. It changes no record, writes only inside `drift-proposals/`, and replaces an existing file only if that file is an earlier proposal.
@@ -31,7 +31,7 @@ Hardening after an independent review of `50bea9e`. Behaviour changes are marked
 - **`pk-mcp drift` no longer fails on uncommitted edits** to a referenced file when the hash is correct; they are listed under `warnings`. `get_project_context` still marks such records `stale`.
 - **`sync_catalog.py` defaults `--root` to the current directory** (was the repository containing the script) and adds `--check` and `--allow-empty`.
 - **Server instructions** now recommend `dedup=true` only while earlier results are still in context.
-- **`omitted`** lists at most 6 entries plus `more_omitted:N`.
+- **`omitted`** lists at most 6 entries plus `more_omitted:N`, which counts every entry cut from the list (items dropped by the final budget check included); pinned code is named before other entries.
 
 ### Server hang (present since 0.1.0)
 - **Fixed:** indexing roughly 60 to 90 shell scripts containing heredocs or `case` froze the server. The bundled Bash grammar throws from inside WASM and the damaged runtime was reused. A runtime that throws is now discarded, a grammar is switched off after 20 failures, and such shell scripts go straight to the line-based extractor.

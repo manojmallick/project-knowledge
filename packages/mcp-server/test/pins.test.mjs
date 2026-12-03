@@ -335,3 +335,114 @@ test("pinned code stays inside the response budget", () => {
     cleanup(dir);
   }
 });
+
+const pinnedOmissions = ctx => (ctx.omitted ?? []).filter(o => /:pinned_[a-z_]+$/.test(o));
+
+test("a pinned symbol that does not fit is named once in omitted, with a reason", () => {
+  const long = `export function long() {\n${"  step();\n".repeat(150)}}\n`;
+  const dir = project([{ path: "src/long.ts", symbol: "long", verified_hash: digest(long.trimEnd()) }], { "src/long.ts": long });
+  try {
+    const ctx = context(dir, "How does saving work?", 400);
+    assert.deepEqual(pinnedBlocks(ctx), []);
+    assert.deepEqual(pinnedOmissions(ctx), ["src/long.ts#long:pinned_symbol_exceeds_budget"]);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("a pinned file that does not fit is named in omitted even when other code from it is attached", () => {
+  const dir = project([{ path: "src/big.ts", verified_hash: digest(BIG) }]);
+  try {
+    const ctx = context(dir, "How does saving use helper7?");
+    assert.ok(decision(ctx), "the pinning record is returned");
+    assert.ok(ctx.code.some(c => c.path === "src/big.ts" && c.symbol === "helper7"), "the query attaches a symbol from the pinned file");
+    assert.ok(!ctx.code.some(c => c.path === "src/big.ts" && c.symbol === "(file)"), "the whole file is not attached");
+    assert.deepEqual(pinnedOmissions(ctx), ["src/big.ts:pinned_code_exceeds_budget"]);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("pinned omissions are kept when the omitted list is cut to its limit", () => {
+  const fn = i => `export function step${i}() {\n${"  tick();\n".repeat(270)}}`;
+  const many = `${[0, 1, 2, 3, 4].map(fn).join("\n\n")}\n`;
+  const refs = [0, 1, 2, 3, 4].map(i => ({ path: "src/many.ts", symbol: `step${i}`, verified_hash: digest(fn(i)) }));
+  const bigRecord = id => `# ${id} Saving\n\nHow saving works.\n\n${"Saving detail. ".repeat(1500)}\n`;
+  const dir = project(refs, {
+    "src/many.ts": many,
+    "docs/project/decisions/D-0002-y.md": bigRecord("D-0002"),
+    "docs/project/decisions/D-0003-z.md": bigRecord("D-0003"),
+    "knowledge-project.json": JSON.stringify({
+      codeFiles: ["src/save.ts", "src/settings.ts", "src/big.ts", "src/many.ts"],
+      records: ["D-0001-x", "D-0002-y", "D-0003-z"].map(n => ({ path: `docs/project/decisions/${n}.md`, topics: ["saving"] })),
+    }),
+  });
+  try {
+    const ctx = context(dir, "How does saving work?");
+    assert.ok(ctx.omitted.some(o => o.endsWith(":record_exceeds_budget")), "records were left out too");
+    assert.deepEqual(
+      pinnedOmissions(ctx).sort(),
+      [0, 1, 2, 3, 4].map(i => `src/many.ts#step${i}:pinned_symbol_exceeds_budget`),
+    );
+    assert.ok(ctx.omitted.some(o => /^more_omitted:\d+$/.test(o)), "what was cut from the list is counted");
+    assert.ok(ctx.omitted.filter(o => !o.startsWith("skipped_files:")).length <= 7);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+const keyBefore = (obj, a, b) => Object.keys(obj).indexOf(a) < Object.keys(obj).indexOf(b);
+
+test("code under a stale pin is marked stale on the attachment and in the record's staleReasons", () => {
+  const dir = project([savePin, { path: "src/settings.ts", verified_hash: digest(SETTINGS) }]);
+  try {
+    const clean = context(dir, "How does saving work?");
+    for (const block of pinnedBlocks(clean)) {
+      assert.equal(block.hashVerified, true);
+      assert.equal("stale" in block || "pinStatus" in block, false, `${block.path} is verified and not marked stale`);
+    }
+    assert.equal(decision(clean).stale, false);
+
+    writeFileSync(join(dir, "src/save.ts"), SAVE.replace("write(id, name);", "write(id);"));
+    writeFileSync(join(dir, "src/settings.ts"), SETTINGS.replace("3", "5"));
+    const ctx = context(dir, "How does saving work?");
+    const blocks = pinnedBlocks(ctx);
+    assert.deepEqual(blocks.map(c => [c.path, c.symbol]), [["src/save.ts", "save"], ["src/settings.ts", "(file)"]]);
+    for (const block of blocks) {
+      assert.equal(block.stale, true);
+      assert.equal(block.pinStatus, "stale_hash");
+      assert.equal(block.hashVerified, false);
+      assert.ok(keyBefore(block, "stale", "text"), "the stale marker comes before the code");
+    }
+    const record = decision(ctx);
+    assert.equal(record.stale, true);
+    for (const block of blocks) {
+      const label = block.symbol === "(file)" ? block.path : `${block.path}#${block.symbol}`;
+      assert.ok(
+        record.staleReasons.some(r => r.startsWith(`attached ${block.ref} ${label} is stale (stale_hash)`)),
+        `staleReasons names ${block.ref}: ${JSON.stringify(record.staleReasons)}`,
+      );
+    }
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("a short recorded hash and a stale outlined file are marked the same way", () => {
+  const dir = project([
+    { path: "src/settings.ts", verified_hash: "abc" },
+    { path: "src/big.ts", verified_hash: "000000000000" },
+  ]);
+  try {
+    const ctx = context(dir, "How does saving work?");
+    const [settings] = pinnedBlocks(ctx);
+    assert.deepEqual([settings.path, settings.stale, settings.pinStatus, settings.hashVerified], ["src/settings.ts", true, "short_hash", false]);
+    const outline = ctx.outlines.find(o => o.path === "src/big.ts");
+    assert.deepEqual([outline.stale, outline.pinStatus, outline.hashVerified], [true, "stale_hash", false]);
+    const reasons = decision(ctx).staleReasons;
+    assert.ok(reasons.some(r => r.startsWith(`attached ${settings.ref} src/settings.ts is stale (short_hash)`)), JSON.stringify(reasons));
+    assert.ok(reasons.some(r => r.startsWith("outline of src/big.ts is stale (stale_hash)")), JSON.stringify(reasons));
+  } finally {
+    cleanup(dir);
+  }
+});

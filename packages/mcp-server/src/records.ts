@@ -76,6 +76,8 @@ export interface CodeBlock {
   text: string;
   completeSymbol: boolean;
   directCalls?: string[];
+  stale?: boolean;
+  pinStatus?: string;
   pinnedBy?: string;
   hashVerified?: boolean;
 }
@@ -113,9 +115,25 @@ export interface OutlinePreview {
   headPreview: string;
   innerSymbols: { symbol: string; kind: string; start: number; end: number }[];
   note: string;
+  stale?: boolean;
+  pinStatus?: string;
   pinnedBy?: string;
   hashVerified?: boolean;
 }
+
+/**
+ * Fields that mark code as pinned by a record. Code under a pin that no longer verifies (the code changed
+ * since the record pinned it, or the recorded hash is too short to check) is marked `stale` at the top level.
+ */
+function pinFields(docPath: string, status: string) {
+  return status === "verified"
+    ? { pinnedBy: docPath, hashVerified: true }
+    : { stale: true, pinStatus: status, pinnedBy: docPath, hashVerified: false };
+}
+
+/** How an omitted pin is named: `path#symbol`, or `path` for a whole-file pin. */
+const pinLabel = (path: string, symbol?: string) => (symbol && symbol !== "(file)" ? `${path}#${symbol}` : path);
+const PINNED_OMISSION = /:pinned_[a-z_]+$/;
 
 const MAX_FILE_BYTES = 256 * 1024;
 const CODE_EXTENSIONS = new Set([
@@ -1692,6 +1710,8 @@ export async function buildProjectContext(
   const codeBlocks: CodeBlock[] = [];
   const outlines: OutlinePreview[] = [];
   const omitted: string[] = [];
+  // Code attached because a record pins it, as opposed to code found by the query in a pinned file.
+  const pinAttachments = new WeakSet<CodeBlock>();
 
   const maxTotalBudgetChars = Math.max(250, budgetTokens * 4);
   // When the query matched code or callers, records may take at most half the budget so code still fits.
@@ -1786,7 +1806,7 @@ export async function buildProjectContext(
     ];
     const pinTasks: { doc: RecordDoc; ref: CodeRefVerification }[] = [];
     const seenPinKeys = new Set<string>();
-    const pinnedMetaByPath = new Map<string, { docPath: string; hashVerified: boolean }>();
+    const pinnedMetaByPath = new Map<string, { docPath: string; status: string }>();
     for (const doc of pinnedOrderedDocs) {
       const resolvable = doc.codeRefs.filter(
         r => r.status === "verified" || r.status === "stale_hash" || r.status === "short_hash",
@@ -1802,7 +1822,7 @@ export async function buildProjectContext(
         if (seenPinKeys.has(key)) continue;
         seenPinKeys.add(key);
         if (!pinnedMetaByPath.has(ref.path)) {
-          pinnedMetaByPath.set(ref.path, { docPath: doc.path, hashVerified: ref.status === "verified" });
+          pinnedMetaByPath.set(ref.path, { docPath: doc.path, status: ref.status });
         }
         pinTasks.push({ doc, ref });
       }
@@ -1816,7 +1836,6 @@ export async function buildProjectContext(
     const deferredPinnedOutlines: { doc: RecordDoc; ref: CodeRefVerification; lines: string[] }[] = [];
 
     for (const { doc, ref } of pinTasks) {
-      const hashVerified = ref.status === "verified";
       const ext = posix.extname(ref.path).toLowerCase();
       let abs: string;
       let lines: string[];
@@ -1824,6 +1843,7 @@ export async function buildProjectContext(
         abs = CODE_EXTENSIONS.has(ext) ? safeLocalCodeFile(realRoot, ref.path) : safeLocalFile(realRoot, ref.path);
         lines = readFileSync(abs, "utf8").replace(LINE_BREAKS, "\n").split("\n");
       } catch {
+        omitted.push(`${pinLabel(ref.path, ref.symbol)}:pinned_code_unreadable`);
         continue;
       }
 
@@ -1837,7 +1857,7 @@ export async function buildProjectContext(
           usedLines += count;
           pinnedAdded++;
           pinnedLinesAdded += count;
-          codeBlocks.push({
+          const block: CodeBlock = {
             ref: `C${codeBlocks.length + 1}`,
             path: ref.path,
             symbol: ref.symbol,
@@ -1845,11 +1865,12 @@ export async function buildProjectContext(
             kind: ref.kind ?? "symbol",
             start: ref.startLine,
             end: ref.endLine,
+            ...pinFields(doc.path, ref.status),
             text: slice,
             completeSymbol: true,
-            pinnedBy: doc.path,
-            hashVerified,
-          });
+          };
+          pinAttachments.add(block);
+          codeBlocks.push(block);
         } else {
           omitted.push(`${ref.path}#${ref.symbol}:pinned_symbol_exceeds_budget`);
           deferredPinnedOutlines.push({ doc, ref, lines });
@@ -1863,19 +1884,22 @@ export async function buildProjectContext(
           usedLines += lines.length;
           pinnedAdded++;
           pinnedLinesAdded += lines.length;
-          codeBlocks.push({
+          const block: CodeBlock = {
             ref: `C${codeBlocks.length + 1}`,
             path: ref.path,
             symbol: "(file)",
             kind: "file",
             start: 1,
             end: lines.length,
+            ...pinFields(doc.path, ref.status),
             text: fullText,
             completeSymbol: true,
-            pinnedBy: doc.path,
-            hashVerified,
-          });
+          };
+          pinAttachments.add(block);
+          codeBlocks.push(block);
         } else {
+          // Named here, whether or not an outline or another block from the file goes out later.
+          omitted.push(`${ref.path}:pinned_code_exceeds_budget`);
           deferredPinnedOutlines.push({ doc, ref, lines });
         }
       }
@@ -1953,7 +1977,7 @@ export async function buildProjectContext(
           headPreview,
           innerSymbols: inner,
           note: "Use get_file_outline or read_code_range for targeted slices before editing.",
-          ...(pinMeta ? { pinnedBy: pinMeta.docPath, hashVerified: pinMeta.hashVerified } : {}),
+          ...(pinMeta ? pinFields(pinMeta.docPath, pinMeta.status) : {}),
         };
         const estChars = JSON.stringify(entry).length;
         if (usedChars + usedOutlineChars + estChars <= remainingChars && usedOutlineChars + estChars <= maxOutlineChars) {
@@ -1972,10 +1996,10 @@ export async function buildProjectContext(
       kind: cand.entry.kind,
       start: cand.entry.start,
       end: cand.entry.end,
+      ...(pinMeta ? pinFields(pinMeta.docPath, pinMeta.status) : {}),
       text: slice,
       completeSymbol: true,
       ...(cand.entry.calls.length ? { directCalls: cand.entry.calls } : {}),
-      ...(pinMeta ? { pinnedBy: pinMeta.docPath, hashVerified: pinMeta.hashVerified } : {}),
     });
   };
 
@@ -2061,10 +2085,10 @@ export async function buildProjectContext(
         kind: opt.sym.kind,
         start: opt.sym.start,
         end: opt.sym.end,
+        ...(pinMeta ? pinFields(pinMeta.docPath, pinMeta.status) : {}),
         text: slice,
         completeSymbol: true,
         ...(opt.sym.calls.length ? { directCalls: opt.sym.calls } : {}),
-        ...(pinMeta ? { pinnedBy: pinMeta.docPath, hashVerified: pinMeta.hashVerified } : {}),
       });
       chosenSet.add(opt.sym.symbol);
       chosenCands.add(`${opt.rel}#${opt.sym.symbol}:${opt.sym.start}`);
@@ -2078,9 +2102,9 @@ export async function buildProjectContext(
   }
 
   // Fallback outline for oversized pinned files that did not already surface via symbol bodies above.
+  // Every deferred pin was already named in `omitted` when it was deferred.
   for (const { doc, ref, lines } of deferredPinnedOutlines) {
     if (codeBlocks.some(b => b.path === ref.path) || outlines.some(o => o.path === ref.path)) continue;
-    omitted.push(`${ref.path}${ref.symbol ? `#${ref.symbol}` : ""}:pinned_code_exceeds_budget`);
     if (outlines.length >= maxOutlines || usedOutlineChars >= maxOutlineChars) continue;
     const startLine = ref.startLine ?? 1;
     const endLine = ref.endLine ?? lines.length;
@@ -2104,8 +2128,7 @@ export async function buildProjectContext(
       headPreview: lines.slice(startLine - 1, Math.min(endLine, startLine + 19)).join("\n"),
       innerSymbols: inner,
       note: "Pinned code exceeded inline budget; use get_file_outline or read_code_range for slices.",
-      pinnedBy: doc.path,
-      hashVerified: ref.status === "verified",
+      ...pinFields(doc.path, ref.status),
     };
     const estChars = JSON.stringify(entry).length;
     if (usedChars + usedOutlineChars + estChars <= remainingChars && usedOutlineChars + estChars <= maxOutlineChars) {
@@ -2144,23 +2167,49 @@ export async function buildProjectContext(
   }
 
   // Keep the `omitted` list itself bounded: it is a pointer to what was left out, not a second payload.
+  // Everything cut from it is counted in `more_omitted:N`, and pinned code is named before anything else.
   const MAX_OMITTED_ENTRIES = 6;
+  const MORE_OMITTED = "more_omitted:";
   const trimOmitted = () => {
-    if (omitted.length > MAX_OMITTED_ENTRIES) {
-      const extra = omitted.length - MAX_OMITTED_ENTRIES;
-      omitted.length = MAX_OMITTED_ENTRIES;
-      omitted.push(`more_omitted:${extra}`);
+    let extra = 0;
+    const named: string[] = [];
+    for (const entry of omitted) {
+      if (entry.startsWith(MORE_OMITTED)) extra += Number(entry.slice(MORE_OMITTED.length)) || 0;
+      else named.push(entry);
     }
+    if (named.length <= MAX_OMITTED_ENTRIES && extra === 0) return;
+    const keep = new Set<number>();
+    named.forEach((entry, i) => {
+      if (keep.size < MAX_OMITTED_ENTRIES && PINNED_OMISSION.test(entry)) keep.add(i);
+    });
+    named.forEach((_, i) => {
+      if (keep.size < MAX_OMITTED_ENTRIES) keep.add(i);
+    });
+    const kept = named.filter((_, i) => keep.has(i));
+    extra += named.length - kept.length;
+    omitted.length = 0;
+    omitted.push(...kept, ...(extra ? [`${MORE_OMITTED}${extra}`] : []));
   };
   trimOmitted();
 
+  // A record whose pin no longer verifies says so for each piece of code attached under that pin.
+  const attachedStaleReasons = (docPath: string) => [
+    ...codeBlocks
+      .filter(b => b.stale && b.pinnedBy === docPath)
+      .map(b => `attached ${b.ref} ${pinLabel(b.path, b.symbol)} is stale (${b.pinStatus}): current code, not what this record verified`),
+    ...outlines
+      .filter(o => o.stale && o.pinnedBy === docPath)
+      .map(o => `outline of ${pinLabel(o.path, o.symbol)} is stale (${o.pinStatus}): current code, not what this record verified`),
+  ];
+
   const buildFormattedDoc = (d: RecordDoc, i: number, textOmitted: boolean) => {
     const verifiedRefs = docVerifiedRefs(d);
+    const staleReasons = [...d.staleReasons, ...attachedStaleReasons(d.path)];
     return {
       ref: `R${i}`,
       path: d.path,
-      stale: d.stale,
-      ...(d.staleReasons.length ? { staleReasons: d.staleReasons } : {}),
+      stale: d.stale || staleReasons.length > d.staleReasons.length,
+      ...(staleReasons.length ? { staleReasons } : {}),
       ...(verifiedRefs ? { verifiedCodeRefs: verifiedRefs } : {}),
       ...(textOmitted ? { alreadySentInSession: true } : { text: d.text }),
     };
@@ -2190,16 +2239,19 @@ export async function buildProjectContext(
   while (serialisedSize() > maxTotalBudgetChars) {
     if (codeBlocks.length > 0) {
       const dropped = codeBlocks.pop()!;
-      if (omitted.length < MAX_OMITTED_ENTRIES) omitted.push(`${dropped.path}#${dropped.symbol}:complete_body_exceeds_budget`);
+      if (!pinAttachments.has(dropped)) omitted.push(`${dropped.path}#${dropped.symbol}:complete_body_exceeds_budget`);
+      else if (dropped.symbol === "(file)") omitted.push(`${dropped.path}:pinned_code_exceeds_budget`);
+      else omitted.push(`${dropped.path}#${dropped.symbol}:pinned_symbol_exceeds_budget`);
     } else if (outlines.length > 0) {
       const dropped = outlines.pop()!;
-      if (omitted.length < MAX_OMITTED_ENTRIES) omitted.push(`${dropped.path}#${dropped.symbol}:outline_exceeds_budget`);
+      omitted.push(`${dropped.path}#${dropped.symbol}:outline_exceeds_budget`);
     } else if (boundedDocs.length > 1) {
       const dropped = boundedDocs.pop()!;
-      if (omitted.length < MAX_OMITTED_ENTRIES) omitted.push(`${dropped.path}:record_exceeds_budget`);
+      omitted.push(`${dropped.path}:record_exceeds_budget`);
     } else {
       break; // only the (already truncated) entry record is left: the floor of a response
     }
+    trimOmitted();
   }
 
   const formattedSources = boundedDocs.map((d, i) => {
@@ -2224,6 +2276,7 @@ export async function buildProjectContext(
         start: b.start,
         end: b.end,
         ...(b.line !== undefined ? { line: b.line } : {}),
+        ...(b.stale ? { stale: true, pinStatus: b.pinStatus } : {}),
         ...(b.pinnedBy ? { pinnedBy: b.pinnedBy } : {}),
         ...(b.hashVerified !== undefined ? { hashVerified: b.hashVerified } : {}),
         alreadySentInSession: true,
