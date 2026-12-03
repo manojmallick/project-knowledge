@@ -16,6 +16,12 @@ export interface SymbolEntry {
   bodyTokens?: string[];
 }
 
+/** A call made outside every symbol: top-level script code, a module's setup, `if __name__ == "__main__":`. */
+export interface ModuleCall {
+  name: string;
+  line: number;
+}
+
 export interface FileAstCache {
   mtimeMs: number;
   ctimeMs: number;
@@ -23,6 +29,7 @@ export interface FileAstCache {
   sha256: string;
   totalLines: number;
   symbols: SymbolEntry[];
+  moduleCalls: ModuleCall[];
   tokens: string[];
   pathTokenSet: Set<string>;
 }
@@ -275,19 +282,25 @@ export function sha256(text: string | Buffer): string {
   return createHash("sha256").update(text).digest("hex");
 }
 
+/** The name a call is indexed under, or undefined for builtins and generic property methods. */
+function tsCallName(n: ts.CallExpression): string | undefined {
+  if (ts.isIdentifier(n.expression) && !BUILTINS.has(n.expression.text)) return n.expression.text;
+  if (
+    ts.isPropertyAccessExpression(n.expression) &&
+    !BUILTINS.has(n.expression.name.text) &&
+    !GENERIC_PROPERTY_METHODS.has(n.expression.name.text)
+  ) {
+    return n.expression.name.text;
+  }
+  return undefined;
+}
+
 function collectCalls(node: ts.Node): string[] {
   const calls = new Set<string>();
   const walk = (n: ts.Node): void => {
     if (ts.isCallExpression(n)) {
-      if (ts.isIdentifier(n.expression) && !BUILTINS.has(n.expression.text)) {
-        calls.add(n.expression.text);
-      } else if (
-        ts.isPropertyAccessExpression(n.expression) &&
-        !BUILTINS.has(n.expression.name.text) &&
-        !GENERIC_PROPERTY_METHODS.has(n.expression.name.text)
-      ) {
-        calls.add(n.expression.name.text);
-      }
+      const name = tsCallName(n);
+      if (name) calls.add(name);
     }
     ts.forEachChild(n, walk);
   };
@@ -295,7 +308,7 @@ function collectCalls(node: ts.Node): string[] {
   return [...calls].sort();
 }
 
-function extractTsSymbols(filePath: string, text: string): SymbolEntry[] {
+function extractTsSymbols(filePath: string, text: string, allCalls?: ModuleCall[]): SymbolEntry[] {
   const isJsx = /\.[jt]sx$/i.test(filePath);
   const sf = ts.createSourceFile(
     filePath,
@@ -395,6 +408,8 @@ function extractTsSymbols(filePath: string, text: string): SymbolEntry[] {
           calls: collectCalls(node.initializer),
         });
       }
+      // Functions and methods defined inside the constant are symbols of their own, whatever its length.
+      ts.forEachChild(node, child => visit(child, parentName));
       return;
     } else if (ts.isReturnStatement(node) && parentName && node.expression && isJsx) {
       const start = lineOf(node.getStart(sf));
@@ -436,7 +451,50 @@ function extractTsSymbols(filePath: string, text: string): SymbolEntry[] {
   };
 
   visit(sf);
+  if (allCalls) {
+    // Every call with its line; the caller keeps those outside all symbols.
+    const walk = (n: ts.Node): void => {
+      if (ts.isCallExpression(n)) {
+        const name = tsCallName(n);
+        if (name) allCalls.push({ name, line: lineOf(n.getStart(sf)) });
+      }
+      ts.forEachChild(n, walk);
+    };
+    walk(sf);
+  }
   return symbols.sort((a, b) => a.start - b.start || a.symbol.localeCompare(b.symbol));
+}
+
+/** Calls on lines outside every symbol. Non-TS files are scanned as text, as their symbols' calls are. */
+function findModuleCalls(lines: string[], symbols: SymbolEntry[], astCalls: ModuleCall[] | undefined, isShell: boolean): ModuleCall[] {
+  const covered = new Uint8Array(lines.length + 2);
+  for (const s of symbols) {
+    for (let ln = Math.max(1, s.start); ln <= Math.min(lines.length, s.end); ln++) covered[ln] = 1;
+  }
+  const out: ModuleCall[] = [];
+  const seen = new Set<string>();
+  const add = (name: string, line: number) => {
+    const key = `${name}:${line}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({ name, line });
+  };
+  if (astCalls) {
+    for (const c of astCalls) if (!covered[c.line]) add(c.name, c.line);
+    return out;
+  }
+  // Shell calls its own functions without parentheses (`main "$@"`).
+  const shellFns = isShell ? new Set(symbols.filter(s => s.kind === "function").map(s => s.symbol)) : new Set<string>();
+  for (let ln = 1; ln <= lines.length; ln++) {
+    if (covered[ln]) continue;
+    const raw = lines[ln - 1];
+    if (/^\s*(?:\/\/|#|\/\*|\*)/.test(raw)) continue;
+    for (const name of extractCallsFromText(raw, "")) add(name, ln);
+    if (shellFns.size > 0) {
+      for (const m of raw.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\b/g)) if (shellFns.has(m[1])) add(m[1], ln);
+    }
+  }
+  return out;
 }
 
 const CALL_STOPWORDS = new Set([
@@ -679,8 +737,10 @@ export async function getFileAst(absPath: string, relPath: string): Promise<File
   }
   const ext = extname(relPath).toLowerCase();
   let symbols: SymbolEntry[] = [];
+  let tsCalls: ModuleCall[] | undefined;
   if ([".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"].includes(ext)) {
-    symbols = extractTsSymbols(relPath, text);
+    tsCalls = [];
+    symbols = extractTsSymbols(relPath, text, tsCalls);
   } else if ((ext === ".sh" || ext === ".bash") && BASH_GRAMMAR_CRASHERS.test(text)) {
     // Not worth a crash and a fresh runtime: go straight to the second extractor, and keep the
     // grammar's failure budget for causes that are not known in advance.
@@ -730,6 +790,7 @@ export async function getFileAst(absPath: string, relPath: string): Promise<File
     sha256: digest,
     totalLines: lines.length,
     symbols,
+    moduleCalls: TS_LANG_SPECS[ext] || tsCalls ? findModuleCalls(lines, symbols, tsCalls, ext === ".sh" || ext === ".bash") : [],
     tokens: [...tokenSet],
     pathTokenSet: new Set(pathTokens),
   };
@@ -822,7 +883,10 @@ async function ensureRepoIndex(
       removeFromRepoIndex(idx, rel);
       const ast = await getFileAst(abs, rel);
       const symNames = [...new Set(ast.symbols.map(s => s.symbol.toLowerCase()))];
-      const callNames = [...new Set(ast.symbols.flatMap(s => s.calls.map(c => c.toLowerCase())))];
+      const callNames = [...new Set([
+        ...ast.symbols.flatMap(s => s.calls.map(c => c.toLowerCase())),
+        ...ast.moduleCalls.map(c => c.name.toLowerCase()),
+      ])];
       for (const tok of ast.tokens) {
         let set = idx.tokenToFiles.get(tok);
         if (!set) { set = new Set(); idx.tokenToFiles.set(tok, set); }

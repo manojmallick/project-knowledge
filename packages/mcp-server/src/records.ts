@@ -1308,6 +1308,9 @@ function validatePathScope(realRoot: string, rawPath: string, codeFiles: string[
   return rel => rel === clean || rel.startsWith(dirPrefix);
 }
 
+/** `enclosingSymbol` of a call made outside every symbol. */
+const MODULE_SCOPE = "(module)";
+
 function findMatchingCallLines(lines: string[], sym: SymbolEntry, callName: string): number[] {
   const escaped = callName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const prefix = /^[A-Za-z0-9_]/.test(callName) ? "\\b" : "";
@@ -1385,18 +1388,18 @@ export async function findReferences(
   // Prefer exact-case call matches across the catalog when any exist.
   let hasExactCaseMatch = false;
   for (const { ast } of filteredCandidates) {
-    if (ast.symbols.some(s => s.calls.some(c => exactTargetSet.has(c)))) {
+    if (ast.symbols.some(s => s.calls.some(c => exactTargetSet.has(c))) || ast.moduleCalls.some(c => exactTargetSet.has(c.name))) {
       hasExactCaseMatch = true;
       break;
     }
   }
+  const isTarget = (c: string) => (hasExactCaseMatch ? exactTargetSet.has(c) : lowerTargetSet.has(c.toLowerCase()));
 
   const allRefs: CallerReference[] = [];
   for (const { rel, abs, ast } of filteredCandidates) {
-    const matchingSyms = ast.symbols.filter(s =>
-      s.calls.some(c => (hasExactCaseMatch ? exactTargetSet.has(c) : lowerTargetSet.has(c.toLowerCase()))),
-    );
-    if (matchingSyms.length === 0) continue;
+    const matchingSyms = ast.symbols.filter(s => s.calls.some(isTarget));
+    const moduleMatches = ast.moduleCalls.filter(c => isTarget(c.name));
+    if (matchingSyms.length === 0 && moduleMatches.length === 0) continue;
 
     let lines: string[];
     try {
@@ -1409,7 +1412,7 @@ export async function findReferences(
     const matchedCallNames = new Set<string>();
     for (const s of matchingSyms) {
       for (const c of s.calls) {
-        if (hasExactCaseMatch ? exactTargetSet.has(c) : lowerTargetSet.has(c.toLowerCase())) matchedCallNames.add(c);
+        if (isTarget(c)) matchedCallNames.add(c);
       }
     }
 
@@ -1426,6 +1429,11 @@ export async function findReferences(
           }
         }
       }
+    }
+    // Calls outside every symbol (top-level script code) are one caller per file, like one per symbol.
+    if (moduleMatches.length > 0) {
+      const first = Math.min(...moduleMatches.map(c => c.line));
+      lineMatches.set(first, { symbol: MODULE_SCOPE, kind: "module", start: first, end: first, calls: [] });
     }
 
     const seenCallerKeys = new Set<string>();
