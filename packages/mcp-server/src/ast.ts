@@ -848,7 +848,6 @@ async function ensureRepoIndex(
   }
 
   idx.skippedFiles.clear();
-  let knownCount = 0;
 
   for (const f of files) {
     const { rel, abs } = f;
@@ -875,7 +874,6 @@ async function ensureRepoIndex(
     }
     const prev = idx.fileMeta.get(rel);
     if (prev) {
-      knownCount++;
       if (prev.abs === abs && prev.mtimeMs === mtimeMs && prev.ctimeMs === ctimeMs && prev.size === size) continue;
     }
 
@@ -906,7 +904,6 @@ async function ensureRepoIndex(
       idx.fileSyms.set(rel, symNames);
       idx.fileCalls.set(rel, callNames);
       idx.fileMeta.set(rel, { abs, mtimeMs: ast.mtimeMs, ctimeMs: ast.ctimeMs, size: ast.size });
-      if (!prev) knownCount++;
     } catch (err) {
       evictFile(idx, rel, abs);
       const msg = err instanceof Error ? err.message : "";
@@ -919,11 +916,11 @@ async function ensureRepoIndex(
     }
   }
 
-  if (knownCount !== idx.fileMeta.size) {
-    const currentRels = new Set(files.map(f => f.rel));
-    for (const cachedRel of [...idx.fileMeta.keys()]) {
-      if (!currentRels.has(cachedRel)) evictFile(idx, cachedRel);
-    }
+  // Always prune files that left the catalog. Comparing counts is not enough: a known file evicted in this
+  // pass (e.g. it stopped parsing) offsets a removed one, and the removed file would keep being served.
+  const currentRels = new Set(files.map(f => f.rel));
+  for (const cachedRel of [...idx.fileMeta.keys()]) {
+    if (!currentRels.has(cachedRel)) evictFile(idx, cachedRel);
   }
 
   const skipped = [...idx.skippedFiles.entries()]

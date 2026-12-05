@@ -5,8 +5,26 @@ import { pathToFileURL } from "node:url";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
-import { getFileAst, sha256 } from "./ast.js";
-import { buildProjectContext, resolveCatalogFile, type SessionSeen } from "./records.js";
+import type { SessionSeen } from "./records.js";
+
+// The engine (TypeScript compiler, tree-sitter grammars, records index) takes 0.5–2 s to load. It is imported
+// lazily so `initialize` and `tools/list` answer at once: a client that sees the server still `pending` when
+// the session starts hides its tools for that whole session.
+type Engine = { ast: typeof import("./ast.js"); records: typeof import("./records.js") };
+let enginePromise: Promise<Engine> | undefined;
+export function loadEngine(): Promise<Engine> {
+  enginePromise ??= Promise.all([import("./ast.js"), import("./records.js")])
+    .then(([ast, records]) => ({ ast, records }))
+    .catch(error => {
+      enginePromise = undefined;
+      throw error;
+    });
+  return enginePromise;
+}
+
+function warmEngine(): void {
+  void loadEngine().catch(() => undefined);
+}
 
 function parseProjectArg(): string {
   const idx = process.argv.indexOf("--project");
@@ -58,8 +76,13 @@ export async function startMcpServer(projectRoot: string): Promise<void> {
     },
   );
 
-server.setRequestHandler(ListToolsRequestSchema, async () => ({
-  tools: [
+// Warm the engine only after the tool list has gone out, so its synchronous load never delays the handshake.
+// The timer covers clients that skip tools/list.
+const warmTimer = setTimeout(warmEngine, 1500);
+warmTimer.unref();
+server.setRequestHandler(ListToolsRequestSchema, async () => {
+  setTimeout(warmEngine, 0);
+  return { tools: [
     {
       name: "get_project_context",
       description:
@@ -106,19 +129,20 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
         required: ["path", "start", "end"],
       },
     },
-  ],
-}));
+  ] };
+});
 
 server.setRequestHandler(CallToolRequestSchema, async request => {
   const { name } = request.params;
   const args: ToolArgs = (request.params.arguments ?? {}) as ToolArgs;
 
   try {
+    const { ast: astEngine, records } = await loadEngine();
     if (name === "get_project_context") {
       const query = requireString(args, "query");
       const budget = optionalNumber(args, "budget", 4000, { min: 1 });
       const dedup = optionalBoolean(args, "dedup");
-      const result = await buildProjectContext(projectRoot, query, budget, sessionSeen, dedup);
+      const result = await records.buildProjectContext(projectRoot, query, budget, sessionSeen, dedup);
       return { content: [{ type: "text", text: JSON.stringify(result) }] };
     }
 
@@ -127,8 +151,8 @@ server.setRequestHandler(CallToolRequestSchema, async request => {
       const limit = optionalNumber(args, "limit", 150, { min: 1, max: 500, integer: true });
       const offset = optionalNumber(args, "offset", 0, { min: 0, integer: true });
       const includeCalls = optionalBoolean(args, "includeCalls");
-      const abs = resolveCatalogFile(projectRoot, relPath);
-      const ast = await getFileAst(abs, relPath);
+      const abs = records.resolveCatalogFile(projectRoot, relPath);
+      const ast = await astEngine.getFileAst(abs, relPath);
       const sliced = ast.symbols.slice(offset, offset + limit).map(s => ({
         symbol: s.symbol,
         kind: s.kind,
@@ -164,7 +188,7 @@ server.setRequestHandler(CallToolRequestSchema, async request => {
       ) {
         throw new Error("'start' and 'end' must be integers");
       }
-      const abs = resolveCatalogFile(projectRoot, relPath);
+      const abs = records.resolveCatalogFile(projectRoot, relPath);
       const text = readFileSync(abs, "utf8");
       const lines = text.split(/\r?\n/);
       const start = args.start;
@@ -182,7 +206,7 @@ server.setRequestHandler(CallToolRequestSchema, async request => {
               start,
               end,
               totalLines: lines.length,
-              sha256: sha256(text),
+              sha256: astEngine.sha256(text),
               text: lines.slice(start - 1, end).join("\n"),
             }),
           },

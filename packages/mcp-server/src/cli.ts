@@ -1,9 +1,7 @@
 #!/usr/bin/env node
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { getFileAst, sha256 } from "./ast.js";
-import { startMcpServer } from "./index.js";
-import { buildProjectContext, checkRepoDrift, findReferences, proposeRecordDrift, resolveCatalogFile } from "./records.js";
+import { loadEngine, startMcpServer } from "./index.js";
 
 const VALUE_FLAGS = new Set(["--project", "--root", "--query", "--budget", "--limit", "--path", "--propose"]);
 // Flags each command accepts. Anything else is an error: a misspelled `--strict` must not pass silently.
@@ -69,7 +67,10 @@ Usage:
 
   if (cmd === "serve") {
     await startMcpServer(projectRoot);
-  } else if (cmd === "context") {
+    return;
+  }
+  const { ast: { getFileAst, sha256 }, records: { buildProjectContext, checkRepoDrift, findReferences, proposeRecordDrift, resolveCatalogFile } } = await loadEngine();
+  if (cmd === "context") {
     const query = flags.get("--query") ?? positional[0] ?? "";
     if (!query) throw new Error("Missing --query <text>");
     const budget = positiveNumber(flags.get("--budget"), 4000, "--budget", false);

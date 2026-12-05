@@ -141,6 +141,13 @@ const CODE_EXTENSIONS = new Set([
   ".py", ".go", ".rs", ".java", ".c", ".h", ".cpp", ".sh", ".bash",
 ]);
 
+/** Path segments never served. Case-insensitive: on macOS and Windows `.GIT/config` and `.ENV` open the same
+ * files as `.git/config` and `.env`, so a case-sensitive check is a bypass. */
+export function isBlockedPathSegment(p: string): boolean {
+  const lower = p.toLowerCase();
+  return !p || p === "." || p === ".." || lower === ".git" || lower === "node_modules" || lower.startsWith(".env");
+}
+
 function resolveVerifiedLocalPath(root: string, relPath: string): { abs: string; st: Stats } {
   const realRoot = realpathSync(root);
   if (
@@ -148,7 +155,7 @@ function resolveVerifiedLocalPath(root: string, relPath: string): { abs: string;
     relPath.length > 240 ||
     isAbsolute(relPath) ||
     relPath.includes("\\") ||
-    relPath.split("/").some(p => !p || p === "." || p === ".." || [".git", "node_modules"].includes(p) || p.startsWith(".env"))
+    relPath.split("/").some(isBlockedPathSegment)
   ) {
     throw new Error(`Unsafe relative path: ${relPath}`);
   }
@@ -928,7 +935,7 @@ function prepareCatalogEntry(realRoot: string, relPath: string, dirSet: Set<stri
     relPath.length > 240 ||
     isAbsolute(relPath) ||
     relPath.includes("\\") ||
-    parts.some(p => !p || p === "." || p === ".." || [".git", "node_modules"].includes(p) || p.startsWith(".env"))
+    parts.some(isBlockedPathSegment)
   ) {
     return { rel: relPath, abs: "", dirAbs: "", staticError: `Unsafe relative path: ${relPath}` };
   }
@@ -1010,7 +1017,7 @@ function collectRecordCandidates(realRoot: string): string[] {
     const found: string[] = [];
     const walk = (absDir: string, relDir: string) => {
       for (const ent of readdirSync(absDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-        if (ent.name === ".git" || ent.name === "node_modules") continue;
+        if (isBlockedPathSegment(ent.name)) continue;
         const childAbs = resolve(absDir, ent.name);
         const childRel = `${relDir}/${ent.name}`;
         if (ent.isDirectory()) {
@@ -1283,7 +1290,7 @@ function validatePathScope(realRoot: string, rawPath: string, codeFiles: string[
     clean.length > 240 ||
     isAbsolute(clean) ||
     clean.includes("\\") ||
-    clean.split("/").some(p => !p || p === "." || p === ".." || [".git", "node_modules"].includes(p) || p.startsWith(".env"))
+    clean.split("/").some(isBlockedPathSegment)
   ) {
     throw new Error(`Unsafe relative path: ${rawPath}`);
   }
@@ -2200,6 +2207,11 @@ export async function buildProjectContext(
   };
   trimOmitted();
 
+  // Stale reasons and the echoed query are bounded too: a record with hundreds of broken refs, or a huge
+  // query, must not blow through `budget` (the guard below never drops the entry record).
+  const MAX_STALE_REASONS = 5;
+  const MAX_ECHOED_QUERY_CHARS = 240;
+  const echoedQuery = query.length > MAX_ECHOED_QUERY_CHARS ? `${query.slice(0, MAX_ECHOED_QUERY_CHARS)}...[truncated]` : query;
   // A record whose pin no longer verifies says so for each piece of code attached under that pin.
   const attachedStaleReasons = (docPath: string) => [
     ...codeBlocks
@@ -2217,7 +2229,8 @@ export async function buildProjectContext(
       ref: `R${i}`,
       path: d.path,
       stale: d.stale || staleReasons.length > d.staleReasons.length,
-      ...(staleReasons.length ? { staleReasons } : {}),
+      ...(staleReasons.length ? { staleReasons: staleReasons.slice(0, MAX_STALE_REASONS) } : {}),
+      ...(staleReasons.length > MAX_STALE_REASONS ? { staleReasonsOmitted: staleReasons.length - MAX_STALE_REASONS } : {}),
       ...(verifiedRefs ? { verifiedCodeRefs: verifiedRefs } : {}),
       ...(textOmitted ? { alreadySentInSession: true } : { text: d.text }),
     };
@@ -2235,7 +2248,7 @@ export async function buildProjectContext(
       schema: "knowledge-mcp-context/v1",
       projectId: catalog.projectId ?? posix.basename(realRoot),
       task,
-      query,
+      query: echoedQuery,
       totalCatalogFiles: codeFiles.length,
       sources: boundedDocs.map((d, i) => buildFormattedDoc(d, i, false)),
       code: codeBlocks,
@@ -2256,6 +2269,10 @@ export async function buildProjectContext(
     } else if (boundedDocs.length > 1) {
       const dropped = boundedDocs.pop()!;
       omitted.push(`${dropped.path}:record_exceeds_budget`);
+    } else if (evidenceAlerts.length > 0) {
+      const dropped = evidenceAlerts.length;
+      evidenceAlerts.length = 0;
+      omitted.push(`evidence_alerts:${dropped}_exceed_budget`);
     } else {
       break; // only the (already truncated) entry record is left: the floor of a response
     }
@@ -2297,7 +2314,7 @@ export async function buildProjectContext(
     schema: "knowledge-mcp-context/v1",
     projectId: catalog.projectId ?? posix.basename(realRoot),
     task,
-    query,
+    query: echoedQuery,
     totalCatalogFiles: codeFiles.length,
     sources: formattedSources,
     code: formattedCode,
