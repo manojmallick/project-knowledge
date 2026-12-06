@@ -423,6 +423,7 @@ function invokeClaudeRun({ claudeBin, cwd, mcpConfigPath, mcpEnv, arm, prompt, m
   }
   const u = resultEvt.usage ?? {};
   return {
+    rawOut,
     answer: resultEvt.result ?? "",
     inputTokens: u.input_tokens ?? 0,
     cacheWriteTokens: u.cache_creation_input_tokens ?? 0,
@@ -467,6 +468,7 @@ function parseCliArgs(argv) {
     maxBudgetUsd: rawMaxBudget,
     stripPaths: getFlag("--strip-paths", "").split(",").map(s => s.trim()).filter(Boolean),
     stripExtraMarkdown: argv.includes("--strip-extra-markdown"),
+    keepTranscripts: argv.includes("--keep-transcripts"),
     seedRecordsDir: getFlag("--seed-records-dir", ""),
   };
 }
@@ -596,6 +598,11 @@ async function main() {
       }
       cumulativeCostUsd += telemetry?.costUsd ?? 0;
       writeFileSync(join(runDir, "answers", `${answerId}.md`), formatBlindedAnswer(item.task, telemetry?.answer ?? ""));
+      // Raw stream-json, kept outside answers/ so the blind judge never sees it.
+      if (opts.keepTranscripts && telemetry?.rawOut) {
+        mkdirSync(join(runDir, "transcripts"), { recursive: true });
+        writeFileSync(join(runDir, "transcripts", `${answerId}.jsonl`), telemetry.rawOut);
+      }
       runRecords.push({
         runIndex: item.runIndex,
         answerId,

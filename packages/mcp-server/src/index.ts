@@ -72,7 +72,7 @@ export async function startMcpServer(projectRoot: string): Promise<void> {
     {
       capabilities: { tools: {} },
       instructions:
-        "Search codebase via get_project_context for cross-file flows, symbols, or PROJECT.md/docs drift alerts (dedup=true only while earlier results are still in context). On large files, call get_file_outline then read_code_range; for 1 constant use Grep/Read.",
+        "Use get_project_context first for cross-file how/why questions; on large files get_file_outline, then read_code_range.",
     },
   );
 
@@ -86,14 +86,14 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
     {
       name: "get_project_context",
       description:
-        "Search codebase symbols, functions, callees, and PROJECT.md/docs records with drift checks.",
+        "One call returns full bodies of the functions most relevant to a question, with callers/callees across files, plus PROJECT.md records. Use first for how/why questions spanning files, instead of Grep+Read chains.",
       annotations: READ_ONLY_ANNOTATIONS,
       inputSchema: {
         type: "object",
         properties: {
           query: { type: "string" },
           budget: { type: "number", description: "Max tokens (4000)." },
-          dedup: { type: "boolean", description: "Omit repeats." },
+          dedup: { type: "boolean", description: "Omit repeats still in context." },
         },
         required: ["query"],
       },
@@ -101,7 +101,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
     {
       name: "get_file_outline",
       description:
-        "AST symbol outline (functions, classes, constants, line ranges) for a file.",
+        "Symbol outline with line ranges for one file. Use it before reading a large file, then read_code_range.",
       annotations: READ_ONLY_ANNOTATIONS,
       inputSchema: {
         type: "object",
@@ -117,7 +117,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
     {
       name: "read_code_range",
       description:
-        "Read 1-based code line range (max 250) from a catalogued file.",
+        "Read 1-based lines (max 250) of a catalogued file.",
       annotations: READ_ONLY_ANNOTATIONS,
       inputSchema: {
         type: "object",
