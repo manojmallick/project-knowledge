@@ -136,6 +136,9 @@ const pinLabel = (path: string, symbol?: string) => (symbol && symbol !== "(file
 const PINNED_OMISSION = /:pinned_[a-z_]+$/;
 
 const MAX_FILE_BYTES = 256 * 1024;
+// Evidence digests cover source files, which can be larger than record reads. Above this a digest cannot be
+// checked, so it is reported as unverifiable instead of stale.
+const MAX_DIGEST_BYTES = 16 * 1024 * 1024;
 const CODE_EXTENSIONS = new Set([
   ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs",
   ".py", ".go", ".rs", ".java", ".c", ".h", ".cpp", ".sh", ".bash",
@@ -184,6 +187,20 @@ export function safeLocalFile(root: string, relPath: string): string {
   const { abs, st } = resolveVerifiedLocalPath(root, relPath);
   if (st.size > MAX_FILE_BYTES) throw new Error(`File exceeds 256 KiB limit: ${relPath}`);
   return abs;
+}
+
+/**
+ * Compares one source file with the digest an evidence record gives for it. A missing, unsafe or unreadable
+ * file is a mismatch, as before. A file over MAX_DIGEST_BYTES is unverifiable, not stale.
+ */
+function sourceDigestState(root: string, relPath: string, expected: string): "match" | "mismatch" | "unverifiable" {
+  try {
+    const { abs, st } = resolveVerifiedLocalPath(root, relPath);
+    if (st.size > MAX_DIGEST_BYTES) return "unverifiable";
+    return sha256(readFileSync(abs)) === expected ? "match" : "mismatch";
+  } catch {
+    return "mismatch";
+  }
 }
 
 export function safeLocalCodeFile(root: string, relPath: string): string {
@@ -2207,7 +2224,7 @@ export async function buildProjectContext(
     });
   }
 
-  const evidenceAlerts: { id: string; path: string; status: "stale" | "failed" }[] = [];
+  const evidenceAlerts: { id: string; path: string; status: "stale" | "failed" | "unverifiable" }[] = [];
   for (const evPath of catalog.evidenceFiles ?? []) {
     try {
       const absEv = safeLocalFile(realRoot, evPath);
@@ -2217,18 +2234,18 @@ export async function buildProjectContext(
         sourceDigests?: Record<string, string>;
       };
       let stale = false;
+      let unverifiable = false;
       for (const [srcRel, expected] of Object.entries(ev.sourceDigests ?? {})) {
-        try {
-          const actual = sha256(readFileSync(safeLocalFile(realRoot, srcRel)));
-          if (actual !== expected) stale = true;
-        } catch {
-          stale = true;
-        }
+        const state = sourceDigestState(realRoot, srcRel, expected);
+        if (state === "mismatch") stale = true;
+        else if (state === "unverifiable") unverifiable = true;
       }
       if (stale) {
         evidenceAlerts.push({ id: ev.id ?? evPath, path: evPath, status: "stale" });
       } else if (ev.outcome === "failed") {
         evidenceAlerts.push({ id: ev.id ?? evPath, path: evPath, status: "failed" });
+      } else if (unverifiable) {
+        evidenceAlerts.push({ id: ev.id ?? evPath, path: evPath, status: "unverifiable" });
       }
     } catch {
       // Skip malformed/missing evidence files

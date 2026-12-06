@@ -736,18 +736,22 @@ export async function getFileAst(absPath: string, relPath: string): Promise<File
     return existing;
   }
   const ext = extname(relPath).toLowerCase();
+  // read_code_range and text tools end a line only at LF (CRLF included). TypeScript also ends one at a
+  // lone CR, U+2028 and U+2029, and a tree-sitter grammar may too, so those become spaces before parsing.
+  // Spaces keep every UTF-16 offset unchanged, so the parse still lines up with the original text.
+  const parseText = text.replace(/\r(?!\n)|[\u0085\u2028\u2029]/g, " ");
   let symbols: SymbolEntry[] = [];
   let tsCalls: ModuleCall[] | undefined;
   if ([".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"].includes(ext)) {
     tsCalls = [];
-    symbols = extractTsSymbols(relPath, text, tsCalls);
+    symbols = extractTsSymbols(relPath, parseText, tsCalls);
   } else if ((ext === ".sh" || ext === ".bash") && BASH_GRAMMAR_CRASHERS.test(text)) {
     // Not worth a crash and a fresh runtime: go straight to the second extractor, and keep the
     // grammar's failure budget for causes that are not known in advance.
     symbols = extractShellFallbackSymbols(text);
   } else if (TS_LANG_SPECS[ext]) {
     try {
-      symbols = await extractTreeSitterSymbols(ext, text);
+      symbols = await extractTreeSitterSymbols(ext, parseText);
       if (ext === ".sh" || ext === ".bash") enrichShellSiblingCalls(text, symbols);
     } catch (err) {
       if (ext === ".sh" || ext === ".bash") {
