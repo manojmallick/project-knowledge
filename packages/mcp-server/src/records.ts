@@ -1273,11 +1273,19 @@ export function proposeRecordDrift(root: string, proposalPathStr: string, explai
 const REFS_NAME_BASED_NOTE =
   "Name-based AST/text call scan (not type-resolved); results may include a same-named function from another class or module.";
 
+/** Test, fixture and mock files, by directory or by each ecosystem's naming convention: `*.test.ts`, `*.spec.js`,
+ * Go `*_test.go`, Python `test_*.py` / `*_test.py`, Java/Kotlin `FooTest.java` / `FooTests.kt`. */
+export function isTestPath(rel: string): boolean {
+  return (
+    /(?:^|\/)(?:__tests__|tests?|test-utils|e2e|fixtures?|__mocks__|mocks?)\/|\.(?:test|spec|stories)\.[a-z0-9]+$|(?:^|\/)fake-[^/]+\.[a-z0-9]+$/i.test(rel) ||
+    /_test\.(?:go|py)$|(?:^|\/)test_[^/]+\.py$/i.test(rel) ||
+    /[a-z0-9]Tests?\.(?:java|kt)$/.test(rel)
+  );
+}
+
 function isDampedPath(rel: string): boolean {
   return (
-    /(?:^|\/)(?:__tests__|tests?|test|test-utils|e2e|fixtures?|__mocks__|mocks?)\/|\.(?:test|spec|stories)\.[a-z0-9]+$|(?:^|\/)fake-[^/]+\.[a-z0-9]+$/i.test(
-      rel,
-    ) ||
+    isTestPath(rel) ||
     /\.d\.[cm]?ts$/i.test(rel) ||
     /(?:^|\/)(?:generated|__generated__)\//i.test(rel)
   );
@@ -1580,7 +1588,7 @@ export async function buildProjectContext(
 
   // 2. Caller-intent reference inversion or O(k) inverted-index symbol lookup across ALL cataloged files
   const codeFiles = catalog.codeFiles ?? [];
-  const symbolCandidates: { file: string; entry: SymbolEntry; score: number; rankScore: number; abs: string; exactBonus: number }[] = [];
+  const symbolCandidates: { file: string; entry: SymbolEntry; score: number; rankScore: number; abs: string; exactBonus: number; nonProd: boolean }[] = [];
   const callerTargets = parseCallerIntent(query);
   const runCodeSearch = task === "behavior" || task === "maintenance" || qTokens.size >= 2;
   const verifiedCatalog = getVerifiedCodeFiles(preparedCatalog);
@@ -1628,9 +1636,7 @@ export async function buildProjectContext(
       const fileMentioned = queryFileMentions.has(fileBaseLower);
       const isDampedTestFile =
         !queryWantsTests &&
-        /(?:^|\/)(?:__tests__|tests?|test|test-utils|e2e|fixtures?|__mocks__|mocks?)\/|\.(?:test|spec|stories)\.[a-z0-9]+$|(?:^|\/)fake-[^/]+\.[a-z0-9]+$/i.test(
-          rel,
-        );
+        isTestPath(rel);
       const isDampedGeneratedOrDts =
         !queryWantsDts && (/\.d\.[cm]?ts$/i.test(rel) || /(?:^|\/)(?:generated|__generated__)\//i.test(rel));
       const isDampedNonProd = isDampedTestFile || isDampedGeneratedOrDts;
@@ -1682,7 +1688,10 @@ export async function buildProjectContext(
           if (inSym || inPath || inBody) matchedConcepts++;
         }
 
-        if (sym.parent && !exactMatch) continue; // Nested methods surface unless explicitly named
+        // Methods surface when named exactly, or when their own name carries a query concept and the method
+        // matches at least two concepts overall. In class- and receiver-heavy code (Python, Go, Java) most logic
+        // lives in methods, and the enclosing class is usually too large to inline.
+        if (sym.parent && !exactMatch && !(symMatched >= 1 && matchedConcepts >= 2)) continue;
         const allCapsCaseConflict = exactMatch && !exactCase && /[a-z]/.test(sym.symbol) && queryAllCaps.has(symLower);
         const proseUpperConflict =
           exactMatch &&
@@ -1714,11 +1723,19 @@ export async function buildProjectContext(
         const score = rawScore * dampFactor;
         const rankScore = (rawScore + (exactMatch && exactCase && !caseConflict && !isDampedNonProd ? (isSpecificIdent ? 8 : 1) : 0)) * dampFactor;
         if ((exactMatch && exactBonus >= 10) || matchedConcepts >= 2 || (fileMentioned && matchedConcepts >= 1 && !isDampedNonProd) || (qTokArr.length <= 1 && matchedConcepts >= 1 && score >= 1)) {
-          symbolCandidates.push({ file: rel, entry: sym, score, rankScore, abs, exactBonus });
+          symbolCandidates.push({ file: rel, entry: sym, score, rankScore, abs, exactBonus, nonProd: isDampedNonProd });
         }
       }
     }
     symbolCandidates.sort((a, b) => b.rankScore - a.rankScore || b.score - a.score || a.file.localeCompare(b.file) || a.entry.start - b.entry.start);
+    // Production first: test names often concatenate the very concepts a question uses
+    // (TestMiddlewareAbortHandlersChainAndNext), so damping alone lets them crowd out the code under test.
+    // When enough production symbols qualify, tests and generated files go after all of them.
+    if (symbolCandidates.filter(c => !c.nonProd).length >= 3) {
+      const prod = symbolCandidates.filter(c => !c.nonProd);
+      const rest = symbolCandidates.filter(c => c.nonProd);
+      symbolCandidates.splice(0, symbolCandidates.length, ...prod, ...rest);
+    }
   }
 
   // 3. Package bounded records + complete code bodies + outlines for oversized symbols
@@ -1781,7 +1798,10 @@ export async function buildProjectContext(
   const jsonCost = (text: string) => JSON.stringify(text).length + ITEM_OVERHEAD_CHARS;
   const usedDocCost = boundedDocs.reduce((sum, d) => sum + jsonCost(d.text) + docExtraCost(d), 0);
   const remainingChars = Math.max(0, maxTotalBudgetChars - usedDocCost - ENVELOPE_RESERVE_CHARS);
-  const maxTotalChars = Math.min(12500, remainingChars);
+  // Full bodies are capped well below the budget: past the first few hits most inlined bodies are not the answer,
+  // and every char is re-read on each later turn. What does not fit goes out as `related` pointers instead.
+  const MAX_BODY_CHARS = 4000;
+  const maxTotalChars = Math.min(MAX_BODY_CHARS, remainingChars);
   let usedLines = 0;
   let usedChars = 0;
   let usedOutlineChars = 0;
@@ -1979,8 +1999,9 @@ export async function buildProjectContext(
           .filter(s => s.parent === cand.entry.symbol)
           .slice(0, 10)
           .map(s => ({ symbol: s.symbol, kind: s.kind, start: s.start, end: s.end }));
+        // A short head: innerSymbols (with line ranges) and `related` are what point the agent at the right lines.
         const headPreview = lines
-          .slice(cand.entry.start - 1, Math.min(cand.entry.end, cand.entry.start + 19))
+          .slice(cand.entry.start - 1, Math.min(cand.entry.end, cand.entry.start + 5))
           .join("\n");
         const entry: OutlinePreview = {
           path: cand.file,
@@ -2153,6 +2174,39 @@ export async function buildProjectContext(
   }
   }
 
+  // Pointers to the next-best production symbols that did not go out as full bodies: path, line range and the
+  // declaration line, so the agent can read_code_range the right lines instead of re-searching. About 150 chars
+  // each, against several KB for a body.
+  const related: { path: string; symbol: string; start: number; end: number; signature: string }[] = [];
+  const MAX_RELATED = 6;
+  const relatedFloor = (symbolCandidates[0]?.score ?? 0) * 0.3;
+  const shownKeys = new Set([...codeBlocks, ...outlines].map(b => `${b.path}#${b.symbol}:${b.start}`));
+  const relatedLines = new Map<string, string[]>();
+  for (const cand of symbolCandidates) {
+    if (related.length >= MAX_RELATED) break;
+    if (cand.nonProd || cand.score < relatedFloor) continue;
+    const key = `${cand.file}#${cand.entry.symbol}:${cand.entry.start}`;
+    if (shownKeys.has(key)) continue;
+    if (codeBlocks.some(b => b.path === cand.file && b.start <= cand.entry.start && b.end >= cand.entry.end)) continue;
+    let lines = relatedLines.get(cand.abs);
+    if (!lines) {
+      try {
+        lines = readFileSync(cand.abs, "utf8").split(/\r?\n/);
+      } catch {
+        continue;
+      }
+      relatedLines.set(cand.abs, lines);
+    }
+    shownKeys.add(key);
+    related.push({
+      path: cand.file,
+      symbol: cand.entry.symbol,
+      start: cand.entry.start,
+      end: cand.entry.end,
+      signature: (lines[cand.entry.start - 1] ?? "").trim().slice(0, 120),
+    });
+  }
+
   const evidenceAlerts: { id: string; path: string; status: "stale" | "failed" }[] = [];
   for (const evPath of catalog.evidenceFiles ?? []) {
     try {
@@ -2252,13 +2306,16 @@ export async function buildProjectContext(
       totalCatalogFiles: codeFiles.length,
       sources: boundedDocs.map((d, i) => buildFormattedDoc(d, i, false)),
       code: codeBlocks,
+      ...(related.length ? { related } : {}),
       ...(outlines.length ? { outlines } : {}),
       ...(evidenceAlerts.length ? { evidenceAlerts } : {}),
       ...(allSkipped.length ? { skippedFilesCount: allSkipped.length } : {}),
       ...(omitted.length ? { omitted } : {}),
     }).length;
   while (serialisedSize() > maxTotalBudgetChars) {
-    if (codeBlocks.length > 0) {
+    if (related.length > 0) {
+      related.pop();
+    } else if (codeBlocks.length > 0) {
       const dropped = codeBlocks.pop()!;
       if (!pinAttachments.has(dropped)) omitted.push(`${dropped.path}#${dropped.symbol}:complete_body_exceeds_budget`);
       else if (dropped.symbol === "(file)") omitted.push(`${dropped.path}:pinned_code_exceeds_budget`);
@@ -2318,6 +2375,7 @@ export async function buildProjectContext(
     totalCatalogFiles: codeFiles.length,
     sources: formattedSources,
     code: formattedCode,
+    ...(related.length ? { related } : {}),
     ...(outlines.length ? { outlines } : {}),
     ...(evidenceAlerts.length ? { evidenceAlerts } : {}),
     ...(allSkipped.length ? { skippedFilesCount: allSkipped.length } : {}),
