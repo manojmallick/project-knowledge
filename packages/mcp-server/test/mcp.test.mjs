@@ -1067,6 +1067,7 @@ test("Hardening (real-world full-stack): Bash heredoc/case fallback, all-caps HT
       "update_snapshot() {",
       "  cat <<EOF",
       "Updating snapshot archive",
+      "inner_text_fn() {",
       "EOF",
       "  tool store file update",
       "}",
@@ -1084,6 +1085,11 @@ test("Hardening (real-world full-stack): Bash heredoc/case fallback, all-caps HT
     writeFileSync(join(dir, "tests/update-check.test.mjs"), [
       "const update = () => ({ ok: true });",
       "const validation = () => ({ valid: true });",
+      "export function checkPlainUpdate(req) {",
+      "  // restrict POST /api/update: reject blocked keys, update only plain fields",
+      "  const rejected = Object.keys(req).filter(k => k === 'id');",
+      "  return { restrict: true, reject: rejected.length > 0, update: req };",
+      "}",
       "export { update, validation };",
     ].join("\n") + "\n");
 
@@ -1107,6 +1113,9 @@ test("Hardening (real-world full-stack): Bash heredoc/case fallback, all-caps HT
     assert.equal(responses[2].result.isError, undefined, `Bash outline must not throw WASM error, got ${responses[2].result.content[0].text}`);
     const shOutline = JSON.parse(responses[2].result.content[0].text);
     const shSyms = shOutline.symbols.map(s => s.symbol);
+    const updSpan = shOutline.symbols.find(s => s.symbol === "update_snapshot");
+    assert.deepEqual([updSpan?.start, updSpan?.end], [9, 15], `update_snapshot spans its heredoc, got ${JSON.stringify(updSpan)}`);
+    assert.ok(!shSyms.includes("inner_text_fn"), `A function-looking line inside a heredoc is text, got ${JSON.stringify(shSyms)}`);
     assert.ok(shSyms.includes("log") && shSyms.includes("load_env") && shSyms.includes("update_snapshot"), `Expected extracted bash functions, got ${JSON.stringify(shSyms)}`);
 
     const shCtx = JSON.parse(responses[3].result.content[0].text);
@@ -1117,6 +1126,9 @@ test("Hardening (real-world full-stack): Bash heredoc/case fallback, all-caps HT
     const upSyms = upCtx.code.map(c => `${c.path}#${c.symbol}`);
     assert.ok(upSyms.includes("src/utils/update-check.ts#checkPlainUpdate"), `Expected checkPlainUpdate, got ${JSON.stringify(upSyms)}`);
     assert.ok(!upSyms.includes("src/features/post/types.ts#Post"), `Must not promote mixed-case Post from uppercase POST verb, got ${JSON.stringify(upSyms)}`);
+    const prodAt = upSyms.indexOf("src/utils/update-check.ts#checkPlainUpdate");
+    const testAt = upSyms.indexOf("tests/update-check.test.mjs#checkPlainUpdate");
+    assert.ok(testAt === -1 || testAt > prodAt, `Test-file copy of checkPlainUpdate must rank after production code (damping), got ${JSON.stringify(upSyms)}`);
     assert.ok(!upSyms.includes("tests/update-check.test.mjs#update"), `Test file helper update must be damped below prod code, got ${JSON.stringify(upSyms)}`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -1241,6 +1253,12 @@ test("Phase 2: UPPER_SNAKE const & Bash sibling calls, prose-to-UPPER/Pascal gua
     ].join("\n") + "\n");
     writeFileSync(join(dir, "src/generated/noise.d.ts"), "export interface USER { id: string }\nexport interface Profile { name: string }\n");
     writeFileSync(join(dir, "src/generated/meta.ts"), "export const USER = 'user';\nexport const MESSAGE = 'msg';\n");
+    mkdirSync(join(dir, "src/shapes"), { recursive: true });
+    writeFileSync(join(dir, "src/shapes/types.d.ts"), "export interface RECORD_KEY {\n  pattern: RegExp;\n}\n");
+    mkdirSync(join(dir, "src/models"), { recursive: true });
+    writeFileSync(join(dir, "src/policies/limits.ts"), "export const TTL = 60;\n");
+    writeFileSync(join(dir, "src/models/profile.ts"), "export interface Profile {\n  name: string;\n}\n");
+    writeFileSync(join(dir, "src/policies/access-guard.ts"), "export function guardAccess(userId: string, recordKey: string) {\n  return Boolean(userId) && recordKey.length > 0;\n}\n");
     writeFileSync(join(dir, "infra/release.sh"), [
       "#!/usr/bin/env bash",
       "readonly TAG_PATTERN='^v[0-9]+$'",
@@ -1259,6 +1277,10 @@ test("Phase 2: UPPER_SNAKE const & Bash sibling calls, prose-to-UPPER/Pascal gua
         "src/policies/can-edit.ts",
         "src/generated/noise.d.ts",
         "src/generated/meta.ts",
+        "src/shapes/types.d.ts",
+        "src/models/profile.ts",
+        "src/policies/limits.ts",
+        "src/policies/access-guard.ts",
         "infra/release.sh",
       ],
     }));
@@ -1268,6 +1290,8 @@ test("Phase 2: UPPER_SNAKE const & Bash sibling calls, prose-to-UPPER/Pascal gua
       { name: "get_file_outline", arguments: { path: "infra/release.sh", includeCalls: true } },
       { name: "get_project_context", arguments: { query: "In can-edit.ts, what user and profile properties are checked and what is RECORD_KEY?" } },
       { name: "get_project_context", arguments: { query: "How does release.sh release_ref check readiness?" } },
+      { name: "get_project_context", arguments: { query: "In can-edit.ts, which checks run on userId and recordKey?" } },
+      { name: "get_project_context", arguments: { query: "What is TTL and how long does it last?" } },
     ]);
 
     const ownerOut = JSON.parse(responses[2].result.content[0].text);
@@ -1285,10 +1309,17 @@ test("Phase 2: UPPER_SNAKE const & Bash sibling calls, prose-to-UPPER/Pascal gua
     const ownerSyms = ctxOwner.code.map(c => `${c.path}#${c.symbol}`);
     assert.ok(ownerSyms.includes("src/policies/can-edit.ts#RECORD_KEY"), `Expected exact RECORD_KEY hit, got ${JSON.stringify(ownerSyms)}`);
     assert.ok(ownerSyms.includes("src/policies/can-edit.ts#canEdit"), `Expected canEdit, got ${JSON.stringify(ownerSyms)}`);
+    assert.ok(!ownerSyms.some(s => s.includes(".d.ts")), `A .d.ts declaration must stay damped for a prose query, got ${JSON.stringify(ownerSyms)}`);
+    assert.ok(!ownerSyms.includes("src/models/profile.ts#Profile"), `Prose "profile" must not match the type Profile, got ${JSON.stringify(ownerSyms)}`);
+    assert.equal(ownerSyms[0], "src/policies/can-edit.ts#RECORD_KEY", `The UPPER_SNAKE constant named in the query must rank first, got ${JSON.stringify(ownerSyms)}`);
     assert.ok(!ownerSyms.some(s => s.includes("generated/")), `Generated/.d.ts/UPPER constants must not pollute lowercase prose queries, got ${JSON.stringify(ownerSyms)}`);
 
     const ctxDeploy = JSON.parse(responses[5].result.content[0].text);
     const deploySyms = ctxDeploy.code.map(c => `${c.path}#${c.symbol}`);
+    const fileCtx = JSON.parse(responses[6].result.content[0].text);
+    assert.equal(fileCtx.code[0]?.path, "src/policies/can-edit.ts", `A query that names can-edit.ts must rank its symbols first, got ${JSON.stringify(fileCtx.code.map(c => `${c.path}#${c.symbol}`))}`);
+    const ttlCtx = JSON.parse(responses[7].result.content[0].text);
+    assert.ok(ttlCtx.code.some(c => c.path === "src/policies/limits.ts" && c.symbol === "TTL"), `A short UPPER constant named in the query must be found, got ${JSON.stringify(ttlCtx.code.map(c => `${c.path}#${c.symbol}`))}`);
     assert.ok(deploySyms.includes("infra/release.sh#release_ref") && deploySyms.includes("infra/release.sh#wait_ready"), `Expected release_ref + callee wait_ready, got ${JSON.stringify(deploySyms)}`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
