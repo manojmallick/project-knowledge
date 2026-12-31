@@ -1135,6 +1135,29 @@ test("Hardening (real-world full-stack): Bash heredoc/case fallback, all-caps HT
   }
 });
 
+test("Bash heredoc file with a quoted (( still ends each function at its real closing brace (C23)", async () => {
+  const { getFileAst } = await import("../dist/ast.js");
+  const dir = mkdtempSync(join(tmpdir(), "mcp-c23-"));
+  try {
+    const abs = join(dir, "c23.sh");
+    writeFileSync(abs, [
+      "#!/usr/bin/env bash",
+      "aa() {",
+      '  echo "((" ; cat <<EOF ; echo "))"',
+      "  }",
+      "EOF",
+      "}",
+      "bb() {",
+      "  echo bb",
+      "}",
+    ].join("\n") + "\n");
+    const ast = await getFileAst(abs, "c23.sh");
+    assert.deepEqual(ast.symbols.map(s => `${s.symbol}:${s.start}-${s.end}`), ["aa:2-6", "bb:7-9"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("Phase 0: client-bench strips extra markdown, seeds project records, enforces budget flags, and score-blind validates/joins scorecards at $0", async () => {
   const clientMod = await import("../bench/client-bench.mjs");
   const scoreMod = await import("../bench/score-blind.mjs");
