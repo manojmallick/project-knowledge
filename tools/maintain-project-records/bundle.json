@@ -14,8 +14,8 @@
     "assets/templates/roadmap.md.tmpl": "452affb9a06d1cd73cd21d9cbc4ba1f80cbad48ba3b716e4a9a00799cf8c6848",
     "assets/templates/scope.md.tmpl": "d4fcc6dd5a1bbc60c4bf83455fc7da29643589ea2d6f99ec6ac91442654b4a0d",
     "assets/templates/worklog.md.tmpl": "39ef5d36cf53d865cd48156fc389dc643e600b79fc13f6c6c5e4ce01f81fb496",
-    "references/FORMAT.md": "f30f77e267be91b60ecba3cac61d503df0762f383450dcd6a4e75e9b480acd7d",
-    "scripts/project_records.py": "11ae55a727ffabd6ea7aa3437f79c791b0bd1a3ccd863c5fbfae6a7733d9b47b",
+    "references/FORMAT.md": "1ae6f676b0fe796c012b8899b324bd2cf495b98982d4127752eb86d7d9211807",
+    "scripts/project_records.py": "1baa5b656a317ae2df2f633dc7f1445e3703927b65c83e6e039e27e6a69514fc",
     "scripts/test_project_records.py": "836e8daf23354aba63b72cd8827d1932c3eb96c1f000127c5901fd3811a052cc"
   }
 }
