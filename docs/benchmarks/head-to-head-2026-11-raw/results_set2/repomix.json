@@ -1,0 +1,142 @@
+[
+  {
+    "repo": "ky",
+    "id": "CALL-KY-NONARRAY",
+    "kind": "caller",
+    "status": "full",
+    "outTok": 48632
+  },
+  {
+    "repo": "ky",
+    "id": "PARA-KY-DELAY",
+    "kind": "paraphrase",
+    "status": "full",
+    "outTok": 48632
+  },
+  {
+    "repo": "hono",
+    "id": "CALL-HONO-OPTPARAM",
+    "kind": "caller",
+    "status": "full",
+    "outTok": 203471
+  },
+  {
+    "repo": "hono",
+    "id": "CALL-HONO-B64URL",
+    "kind": "caller",
+    "status": "full",
+    "outTok": 203471
+  },
+  {
+    "repo": "hono",
+    "id": "PARA-HONO-B64URL",
+    "kind": "paraphrase",
+    "status": "full",
+    "outTok": 203471
+  },
+  {
+    "repo": "hono",
+    "id": "PARA-HONO-ETAG",
+    "kind": "paraphrase",
+    "status": "full",
+    "outTok": 203471
+  },
+  {
+    "repo": "flask",
+    "id": "CALL-FLASK-SPLITBP",
+    "kind": "caller",
+    "status": "full",
+    "outTok": 87587
+  },
+  {
+    "repo": "flask",
+    "id": "CALL-FLASK-DEBUG",
+    "kind": "caller",
+    "status": "full",
+    "outTok": 87587
+  },
+  {
+    "repo": "flask",
+    "id": "PARA-FLASK-DEBUG",
+    "kind": "paraphrase",
+    "status": "full",
+    "outTok": 87587
+  },
+  {
+    "repo": "fastapi",
+    "id": "CALL-FASTAPI-OPID",
+    "kind": "caller",
+    "status": "full",
+    "outTok": 219599
+  },
+  {
+    "repo": "fastapi",
+    "id": "CALL-FASTAPI-STATUS",
+    "kind": "caller",
+    "status": "full",
+    "outTok": 219599
+  },
+  {
+    "repo": "fastapi",
+    "id": "PARA-FASTAPI-AUTH",
+    "kind": "paraphrase",
+    "status": "full",
+    "outTok": 219599
+  },
+  {
+    "repo": "fastapi",
+    "id": "PARA-FASTAPI-DEC",
+    "kind": "paraphrase",
+    "status": "full",
+    "outTok": 219599
+  },
+  {
+    "repo": "gin",
+    "id": "CALL-GIN-FILTERFLAGS",
+    "kind": "caller",
+    "status": "full",
+    "outTok": 58368
+  },
+  {
+    "repo": "gin",
+    "id": "PARA-GIN-MIME",
+    "kind": "paraphrase",
+    "status": "full",
+    "outTok": 58368
+  },
+  {
+    "repo": "ripgrep",
+    "id": "CALL-RG-HIDDENENTRY",
+    "kind": "caller",
+    "status": "full",
+    "outTok": 444047
+  },
+  {
+    "repo": "ripgrep",
+    "id": "PARA-RG-CAPTURE",
+    "kind": "paraphrase",
+    "status": "full",
+    "outTok": 444047
+  },
+  {
+    "repo": "ripgrep",
+    "id": "PARA-RG-DOTFILE",
+    "kind": "paraphrase",
+    "status": "full",
+    "outTok": 444047
+  },
+  {
+    "repo": "tanstack-query",
+    "id": "CALL-TQ-MATCHQUERY",
+    "kind": "caller",
+    "status": "full",
+    "outTok": 470673
+  },
+  {
+    "repo": "tanstack-query",
+    "id": "PARA-TQ-HASHKEY",
+    "kind": "paraphrase",
+    "status": "full",
+    "outTok": 470673
+  }
+]

@@ -1,0 +1,58 @@
+[
+  {
+    "repo": "tanstack-query",
+    "id": "TQ-CLIENT",
+    "status": "full",
+    "outTok": 6373,
+    "ms": 71.4,
+    "indexMs": 585260.6,
+    "indexedFiles": 406,
+    "totalChunks": 1079,
+    "matchedCount": 1,
+    "totalReq": 1,
+    "matchedSyms": [
+      "QueryClient"
+    ],
+    "missedSyms": [],
+    "matchedPaths": [],
+    "missedPaths": []
+  },
+  {
+    "repo": "tanstack-query",
+    "id": "TQ-OBSERVER",
+    "status": "fail",
+    "outTok": 6285,
+    "ms": 49.6,
+    "indexMs": 585260.6,
+    "indexedFiles": 406,
+    "totalChunks": 1079,
+    "matchedCount": 0,
+    "totalReq": 2,
+    "matchedSyms": [],
+    "missedSyms": [
+      "QueryObserver",
+      "useQuery"
+    ],
+    "matchedPaths": [],
+    "missedPaths": []
+  },
+  {
+    "repo": "tanstack-query",
+    "id": "TQ-CACHE",
+    "status": "fail",
+    "outTok": 5316,
+    "ms": 40.3,
+    "indexMs": 585260.6,
+    "indexedFiles": 406,
+    "totalChunks": 1079,
+    "matchedCount": 0,
+    "totalReq": 2,
+    "matchedSyms": [],
+    "missedSyms": [
+      "QueryCache",
+      "MutationCache"
+    ],
+    "matchedPaths": [],
+    "missedPaths": []
+  }
+]

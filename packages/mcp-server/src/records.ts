@@ -1,19 +1,58 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync, type Stats } from "node:fs";
-import { isAbsolute, posix, resolve, sep } from "node:path";
 import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  statSync,
+  writeFileSync,
+  type Stats,
+} from "node:fs";
+import { dirname, isAbsolute, posix, relative, resolve, sep } from "node:path";
+import {
+  getExactSymbolFileFreq,
   getFileAst,
   getIndexedFileCount,
   getTokenFileFreq,
   lookupExactSymbolFiles,
   MAX_CODE_FILE_BYTES,
   MAX_CODE_LINE_BYTES,
+  queryCallerFiles,
   queryCandidateFiles,
   sha256,
   tokenizeText,
   validateCodeFileContent,
   type SymbolEntry,
 } from "./ast.js";
+import { listPinSymbols, resolveSymbolPin, SymbolResolutionError, type PinSymbol } from "./pins.js";
+
+export type DriftRefStatus =
+  | "verified"
+  | "stale_hash"
+  | "short_hash"
+  | "missing_file"
+  | "invalid_path"
+  | "invalid_symbol"
+  | "missing_symbol"
+  | "ambiguous_symbol"
+  | "unverifiable_symbol";
+
+export interface CodeRefVerification {
+  path: string;
+  symbol?: string;
+  verified_hash: string | null;
+  actual_hash: string | null;
+  status: DriftRefStatus;
+  startLine?: number;
+  endLine?: number;
+  kind?: string;
+  parent?: string;
+  detail: string;
+  rawEntry?: Record<string, unknown>;
+}
 
 export interface RecordDoc {
   path: string;
@@ -22,18 +61,48 @@ export interface RecordDoc {
   topics: string[];
   stale: boolean;
   staleReasons: string[];
+  codeRefs: CodeRefVerification[];
 }
 
 export interface CodeBlock {
   ref: string;
   path: string;
   symbol: string;
+  parent?: string;
   kind: string;
   start: number;
   end: number;
+  line?: number;
   text: string;
-  completeSymbol: true;
+  completeSymbol: boolean;
   directCalls?: string[];
+  stale?: boolean;
+  pinStatus?: string;
+  pinnedBy?: string;
+  hashVerified?: boolean;
+}
+
+export interface CallerReference {
+  file: string;
+  enclosingSymbol: string;
+  parent?: string;
+  kind: string;
+  start: number;
+  end: number;
+  line: number;
+  text: string;
+}
+
+export interface FindReferencesResult {
+  schema: "knowledge-mcp-refs/v1";
+  projectId: string;
+  symbol: string;
+  path?: string;
+  note: string;
+  totalReferences: number;
+  truncated: boolean;
+  references: CallerReference[];
+  skippedFiles?: SkippedCatalogFile[];
 }
 
 export interface OutlinePreview {
@@ -46,13 +115,41 @@ export interface OutlinePreview {
   headPreview: string;
   innerSymbols: { symbol: string; kind: string; start: number; end: number }[];
   note: string;
+  stale?: boolean;
+  pinStatus?: string;
+  pinnedBy?: string;
+  hashVerified?: boolean;
 }
 
+/**
+ * Fields that mark code as pinned by a record. Code under a pin that no longer verifies (the code changed
+ * since the record pinned it, or the recorded hash is too short to check) is marked `stale` at the top level.
+ */
+function pinFields(docPath: string, status: string) {
+  return status === "verified"
+    ? { pinnedBy: docPath, hashVerified: true }
+    : { stale: true, pinStatus: status, pinnedBy: docPath, hashVerified: false };
+}
+
+/** How an omitted pin is named: `path#symbol`, or `path` for a whole-file pin. */
+const pinLabel = (path: string, symbol?: string) => (symbol && symbol !== "(file)" ? `${path}#${symbol}` : path);
+const PINNED_OMISSION = /:pinned_[a-z_]+$/;
+
 const MAX_FILE_BYTES = 256 * 1024;
+// Evidence digests cover source files, which can be larger than record reads. Above this a digest cannot be
+// checked, so it is reported as unverifiable instead of stale.
+const MAX_DIGEST_BYTES = 16 * 1024 * 1024;
 const CODE_EXTENSIONS = new Set([
   ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs",
   ".py", ".go", ".rs", ".java", ".c", ".h", ".cpp", ".sh", ".bash",
 ]);
+
+/** Path segments never served. Case-insensitive: on macOS and Windows `.GIT/config` and `.ENV` open the same
+ * files as `.git/config` and `.env`, so a case-sensitive check is a bypass. */
+export function isBlockedPathSegment(p: string): boolean {
+  const lower = p.toLowerCase();
+  return !p || p === "." || p === ".." || lower === ".git" || lower === "node_modules" || lower.startsWith(".env");
+}
 
 function resolveVerifiedLocalPath(root: string, relPath: string): { abs: string; st: Stats } {
   const realRoot = realpathSync(root);
@@ -61,19 +158,28 @@ function resolveVerifiedLocalPath(root: string, relPath: string): { abs: string;
     relPath.length > 240 ||
     isAbsolute(relPath) ||
     relPath.includes("\\") ||
-    relPath.split("/").some(p => !p || p === "." || p === ".." || [".git", "node_modules"].includes(p) || p.startsWith(".env"))
+    relPath.split("/").some(isBlockedPathSegment)
   ) {
     throw new Error(`Unsafe relative path: ${relPath}`);
   }
   const abs = resolve(realRoot, relPath);
   if (!abs.startsWith(realRoot + sep)) throw new Error(`Path escapes project root: ${relPath}`);
   let curr = realRoot;
+  let st: Stats | undefined;
   for (const part of relPath.split("/")) {
     curr = resolve(curr, part);
-    if (lstatSync(curr).isSymbolicLink()) throw new Error(`Symlink not supported: ${relPath}`);
+    try {
+      st = lstatSync(curr);
+    } catch (err) {
+      // Never echo the absolute path of the project back to the caller.
+      const code = (err as NodeJS.ErrnoException | undefined)?.code;
+      const wrapped = new Error(code === "ENOENT" || code === "ENOTDIR" ? `Missing file: ${relPath}` : `Unreadable file (${code ?? "error"}): ${relPath}`) as NodeJS.ErrnoException;
+      wrapped.code = code;
+      throw wrapped;
+    }
+    if (st.isSymbolicLink()) throw new Error(`Symlink not supported: ${relPath}`);
   }
-  const st = lstatSync(abs);
-  if (!st.isFile()) throw new Error(`Not a file: ${relPath}`);
+  if (!st || !st.isFile()) throw new Error(`Not a file: ${relPath}`);
   return { abs, st };
 }
 
@@ -83,20 +189,72 @@ export function safeLocalFile(root: string, relPath: string): string {
   return abs;
 }
 
+/**
+ * Compares one source file with the digest an evidence record gives for it. A missing, unsafe or unreadable
+ * file is a mismatch, as before. A file over MAX_DIGEST_BYTES is unverifiable, not stale.
+ */
+function sourceDigestState(root: string, relPath: string, expected: string): "match" | "mismatch" | "unverifiable" {
+  try {
+    const { abs, st } = resolveVerifiedLocalPath(root, relPath);
+    if (st.size > MAX_DIGEST_BYTES) return "unverifiable";
+    return sha256(readFileSync(abs)) === expected ? "match" : "mismatch";
+  } catch {
+    return "mismatch";
+  }
+}
+
 export function safeLocalCodeFile(root: string, relPath: string): string {
   const { abs, st } = resolveVerifiedLocalPath(root, relPath);
   validateCodeFileContent(abs, relPath, st, true);
   return abs;
 }
 
+export interface ProjectCatalog {
+  projectId?: string;
+  codeFiles?: string[];
+  records?: { path: string; topics?: string[] }[];
+  evidenceFiles?: string[];
+}
+
+/** Parse knowledge-project.json and reject wrong shapes with a clear message instead of a raw TypeError later. */
+export function parseCatalog(raw: string): ProjectCatalog {
+  let data: unknown;
+  try {
+    data = JSON.parse(raw);
+  } catch (err) {
+    throw new Error(`knowledge-project.json is not valid JSON: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    throw new Error("knowledge-project.json must be a JSON object");
+  }
+  const cat = data as Record<string, unknown>;
+  const isStringArray = (v: unknown): v is string[] => Array.isArray(v) && v.every(x => typeof x === "string");
+  if (cat.codeFiles !== undefined && !isStringArray(cat.codeFiles)) {
+    throw new Error("knowledge-project.json: codeFiles must be an array of strings");
+  }
+  if (cat.evidenceFiles !== undefined && !isStringArray(cat.evidenceFiles)) {
+    throw new Error("knowledge-project.json: evidenceFiles must be an array of strings");
+  }
+  if (cat.records !== undefined) {
+    const ok =
+      Array.isArray(cat.records) &&
+      cat.records.every(r => {
+        if (!r || typeof r !== "object" || Array.isArray(r)) return false;
+        const rec = r as Record<string, unknown>;
+        return typeof rec.path === "string" && (rec.topics === undefined || isStringArray(rec.topics));
+      });
+    if (!ok) throw new Error("knowledge-project.json: records must be an array of { path, topics? } objects");
+  }
+  if (cat.projectId !== undefined && typeof cat.projectId !== "string") {
+    throw new Error("knowledge-project.json: projectId must be a string");
+  }
+  return cat as ProjectCatalog;
+}
+
 export function resolveCatalogFile(root: string, relPath: string): string {
   const realRoot = realpathSync(root);
   const catalogPath = safeLocalFile(realRoot, "knowledge-project.json");
-  const catalog = JSON.parse(readFileSync(catalogPath, "utf8")) as {
-    codeFiles?: string[];
-    records?: { path: string }[];
-    evidenceFiles?: string[];
-  };
+  const catalog = parseCatalog(readFileSync(catalogPath, "utf8"));
   const codeSet = new Set<string>(catalog.codeFiles ?? []);
   const allowed = new Set<string>(["PROJECT.md", ...codeSet]);
   for (const r of catalog.records ?? []) {
@@ -105,7 +263,7 @@ export function resolveCatalogFile(root: string, relPath: string): string {
   for (const e of catalog.evidenceFiles ?? []) allowed.add(e);
   try {
     const entryFm = parseFrontmatter(readFileSync(safeLocalFile(realRoot, "PROJECT.md"), "utf8"));
-    for (const role of ["scope", "architecture", "roadmap", "decisions", "worklog"]) {
+    for (const role of RECORD_ROLES) {
       const p = entryFm[role];
       if (typeof p === "string") allowed.add(p);
     }
@@ -118,6 +276,8 @@ export function resolveCatalogFile(root: string, relPath: string): string {
   return codeSet.has(relPath) ? safeLocalCodeFile(realRoot, relPath) : safeLocalFile(realRoot, relPath);
 }
 
+const RECORD_ROLES = ["scope", "architecture", "roadmap", "decisions", "worklog"] as const;
+
 function tokenize(text: string): Set<string> {
   return new Set(tokenizeText(text));
 }
@@ -129,11 +289,15 @@ const COMMON_PROSE_SYMBOLS = new Set([
   "init", "open", "close", "read", "write", "send", "next", "done", "find",
   "check", "make", "keep", "work", "used", "load", "save", "emit", "call",
   "list", "show", "test", "fail", "pass", "copy", "move", "sort", "trim",
+  "config", "upload", "choose", "default", "handler", "options", "schema",
+  "types", "setup", "index", "create", "update", "remove", "delete", "error",
+  "field", "client", "server", "value", "order", "route", "build", "clean",
+  "cache", "reset", "state", "props", "files", "params", "query",
 ]);
 
 function unquoteScalar(raw: string): string {
   const t = raw.trim();
-  if ((t.startsWith('"') && t.endsWith('"')) || (t.startsWith("'") && t.endsWith("'"))) {
+  if (t.length >= 2 && ((t.startsWith('"') && t.endsWith('"')) || (t.startsWith("'") && t.endsWith("'")))) {
     return t.slice(1, -1);
   }
   return t;
@@ -165,18 +329,45 @@ function stripYamlComment(raw: string): string {
   return raw;
 }
 
+// Shared record grammar. tools/check_record_drift.py implements the same rules and both are
+// exercised by tools/drift-conformance.json; change them together.
+const LINE_BREAKS = /\r\n?|\u0085|\u2028|\u2029/g;
+const FENCE_LINE = /^---(?:[ \t]+#.*|[ \t]*)$/;
+const CODE_REFS_KEY = /^(?:code_refs|"code_refs"|'code_refs')[ \t]*:/;
+// Looser on purpose: wrong case, indentation or a `? ` complex-key prefix is a near miss that must fail closed.
+const CODE_REFS_KEY_ANY_INDENT = /^[ \t]*(?:\?[ \t]+)?(?:code_refs|"code_refs"|'code_refs')[ \t]*(?::|$)/i;
+const BLANK_LINE = /^[ \t]*$/;
+
+/**
+ * True when a line that looks like a `code_refs:` key sits outside recognised frontmatter
+ * (and outside fenced code blocks). Such a record must fail closed instead of being skipped.
+ */
+function hasStrayCodeRefs(lines: string[]): boolean {
+  let fence: string | null = null;
+  for (const line of lines) {
+    const m = /^[ \t]*(```|~~~)/.exec(line);
+    if (m) {
+      if (fence === null) fence = m[1];
+      else if (fence === m[1]) fence = null;
+      continue;
+    }
+    if (fence === null && CODE_REFS_KEY_ANY_INDENT.test(line)) return true;
+  }
+  return false;
+}
+
 function extractFrontmatterLines(text: string): { status: "none" | "ok" | "malformed"; lines: string[] } {
-  let norm = text.replace(/\r\n/g, "\n");
+  let norm = text.replace(LINE_BREAKS, "\n");
   if (norm.startsWith("\uFEFF")) norm = norm.slice(1);
   const allLines = norm.split("\n");
   let idx = 0;
-  while (idx < allLines.length && !allLines[idx].trim()) idx++;
+  while (idx < allLines.length && BLANK_LINE.test(allLines[idx])) idx++;
   if (idx >= allLines.length) return { status: "none", lines: [] };
   const first = allLines[idx];
-  if (/^---[ \t]*$/.test(first)) {
+  if (FENCE_LINE.test(first)) {
     let closeIdx = -1;
     for (let j = idx + 1; j < allLines.length; j++) {
-      if (/^---[ \t]*$/.test(allLines[j])) {
+      if (FENCE_LINE.test(allLines[j])) {
         closeIdx = j;
         break;
       }
@@ -185,15 +376,20 @@ function extractFrontmatterLines(text: string): { status: "none" | "ok" | "malfo
     return { status: "ok", lines: allLines.slice(idx + 1, closeIdx) };
   }
   if (/^-{2,}[ \t]*$/.test(first)) return { status: "malformed", lines: [] };
+  // No recognised frontmatter: a stray `code_refs:` line means the author intended one.
+  if (hasStrayCodeRefs(allLines)) return { status: "malformed", lines: [] };
   return { status: "none", lines: [] };
 }
 
 function parseCodeRefsFromLines(fmLines: string[]): { kind: "none" | "empty" | "list" | "malformed"; items?: unknown[] } {
   const hits: number[] = [];
   for (let i = 0; i < fmLines.length; i++) {
-    if (/^(?:code_refs|"code_refs"|'code_refs')\s*:/.test(fmLines[i])) hits.push(i);
+    if (CODE_REFS_KEY.test(fmLines[i])) hits.push(i);
   }
-  if (hits.length === 0) return { kind: "none" };
+  if (hits.length === 0) {
+    // An indented or nested `code_refs:` would otherwise be skipped without a check.
+    return fmLines.some(l => CODE_REFS_KEY_ANY_INDENT.test(l)) ? { kind: "malformed" } : { kind: "none" };
+  }
   if (hits.length > 1) return { kind: "malformed" };
 
   const startIdx = hits[0];
@@ -283,6 +479,7 @@ function parseCodeRefsFromLines(fmLines: string[]): { kind: "none" | "empty" | "
     const attrMatch = /^[ \t]+(?:([A-Za-z0-9_.-]+)|"([A-Za-z0-9_.-]+)"|'([A-Za-z0-9_.-]+)')\s*:\s*(.*)$/.exec(line);
     if (attrMatch && current !== null) {
       const k = attrMatch[1] || attrMatch[2] || attrMatch[3];
+      if (Object.prototype.hasOwnProperty.call(current, k)) return { kind: "malformed" };
       current[k] = unquoteScalar(stripYamlComment(attrMatch[4]));
       continue;
     }
@@ -308,7 +505,7 @@ function parseFrontmatter(text: string): Record<string, unknown> {
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    if (/^(?:code_refs|"code_refs"|'code_refs')\s*:/.test(line)) continue;
+    if (CODE_REFS_KEY.test(line)) continue;
     const m = /^([a-z_]+):(?:\s*(.*))?$/.exec(line);
     if (!m) continue;
     const key = m[1];
@@ -354,37 +551,247 @@ function parseFrontmatter(text: string): Record<string, unknown> {
   return result;
 }
 
-function checkRecordStaleness(root: string, text: string, dirtyFiles: Set<string>): { stale: boolean; reasons: string[] } {
+interface DriftProposalChange {
+  path: string;
+  symbol?: string;
+  status: string;
+  currentHash: string | null;
+  proposedHash: string | null;
+  canAutoPropose: boolean;
+  startLine?: number;
+  endLine?: number;
+  reason: string;
+}
+
+export interface DriftExplanation {
+  record: string;
+  path: string;
+  symbol?: string;
+  startLine?: number;
+  endLine?: number;
+  status: string;
+  verified_hash: string | null;
+  actual_hash: string | null;
+  detail: string;
+}
+
+interface RecordStalenessDetail {
+  stale: boolean;
+  reasons: string[];
+  refsChecked: number;
+  codeRefs: CodeRefVerification[];
+  extraExplanations: Omit<DriftExplanation, "record">[];
+  proposalChanges: DriftProposalChange[];
+  proposedRefs: Record<string, unknown>[];
+}
+
+function checkRecordStaleness(
+  root: string,
+  text: string,
+  dirtyFiles: Set<string>,
+): RecordStalenessDetail {
   const reasons: string[] = [];
   const fm = parseFrontmatter(text);
+  let refsChecked = 0;
+  const codeRefs: CodeRefVerification[] = [];
+  const extraExplanations: Omit<DriftExplanation, "record">[] = [];
+  const proposalChanges: DriftProposalChange[] = [];
+  const proposedRefs: Record<string, unknown>[] = [];
 
   if (fm.__malformedCodeRefs) {
     reasons.push("malformed code_refs frontmatter");
+    extraExplanations.push({
+      path: "",
+      status: "malformed_frontmatter",
+      verified_hash: null,
+      actual_hash: null,
+      detail: "malformed code_refs frontmatter; check YAML syntax and indentation",
+    });
   }
 
   if (Array.isArray(fm.code_refs)) {
     for (const ref of fm.code_refs) {
       if (!ref || typeof ref !== "object" || typeof (ref as Record<string, unknown>).path !== "string" || !((ref as Record<string, unknown>).path as string).trim()) {
         reasons.push("invalid code_ref entry");
+        extraExplanations.push({
+          path: typeof ref === "string" ? ref : "",
+          status: "invalid_path",
+          verified_hash: null,
+          actual_hash: null,
+          detail: "invalid code_ref entry",
+        });
         continue;
       }
-      const p = (ref as Record<string, unknown>).path as string;
-      const expectedHash = (ref as Record<string, unknown>).verified_hash;
+      const refObj = ref as Record<string, unknown>;
+      const p = refObj.path as string;
+      const hasSymbol = Object.prototype.hasOwnProperty.call(refObj, "symbol");
+      const rawSymbol = refObj.symbol;
+      if (hasSymbol && (typeof rawSymbol !== "string" || !rawSymbol.trim())) {
+        const reason = `invalid code_ref symbol field for ${p}`;
+        reasons.push(reason);
+        codeRefs.push({
+          path: p,
+          verified_hash: typeof refObj.verified_hash === "string" ? refObj.verified_hash : null,
+          actual_hash: null,
+          status: "invalid_symbol",
+          detail: reason,
+          rawEntry: refObj,
+        });
+        continue;
+      }
+
+      refsChecked++;
+      const symName = typeof rawSymbol === "string" ? rawSymbol.trim() : undefined;
+      const expectedRaw = refObj.verified_hash;
+      const expectedValid = typeof expectedRaw === "string" && /^[0-9a-f]{8,}$/i.test(expectedRaw);
+      const expected = typeof expectedRaw === "string" ? expectedRaw : null;
+      const reqLen = expectedValid ? Math.max(expectedRaw.length, 12) : 12;
+
+      let abs: string;
       try {
         const ext = posix.extname(p).toLowerCase();
-        const abs = CODE_EXTENSIONS.has(ext) ? safeLocalCodeFile(root, p) : safeLocalFile(root, p);
-        if (typeof expectedHash !== "string" || !/^[0-9a-f]{8,}$/i.test(expectedHash)) {
-          reasons.push(`short or missing verified_hash for ${p} (require >= 8 hex chars)`);
-        } else {
-          const actual = sha256(readFileSync(abs));
-          if (!actual.toLowerCase().startsWith(expectedHash.toLowerCase())) {
-            reasons.push(`code_ref hash mismatch: ${p}`);
-          } else if (dirtyFiles.has(p)) {
-            reasons.push(`uncommitted change in referenced file: ${p}`);
-          }
-        }
+        abs = CODE_EXTENSIONS.has(ext) ? safeLocalCodeFile(root, p) : safeLocalFile(root, p);
       } catch (err) {
-        reasons.push(`invalid or missing referenced file ${p}: ${err instanceof Error ? err.message : String(err)}`);
+        const code = (err as NodeJS.ErrnoException | undefined)?.code;
+        const msg = err instanceof Error ? err.message : String(err);
+        const isMissing = code === "ENOENT" || code === "ENOTDIR" || msg.startsWith("Missing file: ");
+        const status: DriftRefStatus = isMissing ? "missing_file" : "invalid_path";
+        const detail = `invalid or missing referenced file ${p}: ${msg}`;
+        reasons.push(detail);
+        codeRefs.push({
+          path: p,
+          ...(symName ? { symbol: symName } : {}),
+          verified_hash: expected,
+          actual_hash: null,
+          status,
+          detail,
+          rawEntry: refObj,
+        });
+        if (isMissing) {
+          proposalChanges.push({
+            path: p,
+            ...(symName ? { symbol: symName } : {}),
+            status: "missing_file",
+            currentHash: expected,
+            proposedHash: null,
+            canAutoPropose: false,
+            reason: `Referenced file does not exist: ${p}`,
+          });
+        }
+        continue;
+      }
+
+      let actual: string;
+      let spanStart: number | undefined;
+      let spanEnd: number | undefined;
+      let spanKind: string | undefined;
+      let spanParent: string | undefined;
+      if (symName !== undefined) {
+        try {
+          const resolved = resolveSymbolPin(p, readFileSync(abs), symName, reqLen);
+          actual = resolved.hash;
+          spanStart = resolved.start;
+          spanEnd = resolved.end;
+          spanKind = resolved.kind;
+          spanParent = resolved.parent;
+        } catch (err) {
+          const reason = err instanceof Error ? err.message : String(err);
+          const status: DriftRefStatus = err instanceof SymbolResolutionError ? err.code : "missing_symbol";
+          reasons.push(reason);
+          codeRefs.push({
+            path: p,
+            symbol: symName,
+            verified_hash: expected,
+            actual_hash: null,
+            status,
+            detail: reason,
+            rawEntry: refObj,
+          });
+          if (status === "missing_symbol") {
+            proposalChanges.push({
+              path: p,
+              symbol: symName,
+              status: "missing_symbol",
+              currentHash: expected,
+              proposedHash: null,
+              canAutoPropose: false,
+              reason,
+            });
+          }
+          continue;
+        }
+      } else {
+        actual = sha256(readFileSync(abs));
+      }
+
+      const actualShort = actual.slice(0, 12);
+      const targetLabel = symName && spanStart !== undefined ? `${p}#${symName} (lines ${spanStart}-${spanEnd})` : p;
+
+      if (!expectedValid) {
+        const detail = `short or missing verified_hash for ${targetLabel} (require >= 8 hex chars)`;
+        reasons.push(detail);
+        codeRefs.push({
+          path: p,
+          ...(symName ? { symbol: symName } : {}),
+          verified_hash: expected,
+          actual_hash: actualShort,
+          status: "short_hash",
+          ...(spanStart !== undefined ? { startLine: spanStart, endLine: spanEnd, kind: spanKind, parent: spanParent } : {}),
+          detail: `Short/missing hash on ${targetLabel}: actual=${actualShort}.`,
+          rawEntry: refObj,
+        });
+        proposedRefs.push({ ...refObj, verified_hash: actualShort });
+        proposalChanges.push({
+          path: p,
+          ...(symName ? { symbol: symName } : {}),
+          status: "short_hash",
+          currentHash: expected,
+          proposedHash: actualShort,
+          canAutoPropose: true,
+          ...(spanStart !== undefined ? { startLine: spanStart, endLine: spanEnd } : {}),
+          reason: `Short or missing verified_hash for ${targetLabel}; require >= 8 hex chars.`,
+        });
+        continue;
+      }
+
+      if (!actual.toLowerCase().startsWith(expected!.toLowerCase())) {
+        const detail = symName ? `code_ref symbol hash mismatch: ${p}#${symName}` : `code_ref hash mismatch: ${p}`;
+        reasons.push(detail);
+        codeRefs.push({
+          path: p,
+          ...(symName ? { symbol: symName } : {}),
+          verified_hash: expected,
+          actual_hash: actualShort,
+          status: "stale_hash",
+          ...(spanStart !== undefined ? { startLine: spanStart, endLine: spanEnd, kind: spanKind, parent: spanParent } : {}),
+          detail: `Hash mismatch on ${targetLabel}: pinned ${expected} != actual ${actualShort}. Inspect diff and update record prose before refreshing.`,
+          rawEntry: refObj,
+        });
+        proposedRefs.push({ ...refObj, verified_hash: actualShort });
+        proposalChanges.push({
+          path: p,
+          ...(symName ? { symbol: symName } : {}),
+          status: "stale_hash",
+          currentHash: expected,
+          proposedHash: actualShort,
+          canAutoPropose: true,
+          ...(spanStart !== undefined ? { startLine: spanStart, endLine: spanEnd } : {}),
+          reason: `Hash mismatch on ${targetLabel}: record pins ${expected}, live content hashes to ${actualShort}. Review prose before refreshing.`,
+        });
+      } else {
+        const dirty = dirtyFiles.has(p);
+        if (dirty) reasons.push(`uncommitted change in referenced file: ${p}`);
+        codeRefs.push({
+          path: p,
+          ...(symName ? { symbol: symName } : {}),
+          verified_hash: expected,
+          actual_hash: actualShort,
+          status: "verified",
+          ...(spanStart !== undefined ? { startLine: spanStart, endLine: spanEnd, kind: spanKind, parent: spanParent } : {}),
+          detail: dirty ? `Verified ${targetLabel} (${actualShort}; warning: uncommitted git change).` : `Verified ${targetLabel} (${actualShort}).`,
+          rawEntry: refObj,
+        });
+        proposedRefs.push({ ...refObj });
       }
     }
   }
@@ -396,11 +803,27 @@ function checkRecordStaleness(root: string, text: string, dirtyFiles: Set<string
         safeLocalFile(root, ev);
         if (dirtyFiles.has(ev)) reasons.push(`uncommitted change in evidence file: ${ev}`);
       } catch (err) {
-        reasons.push(`invalid or missing evidence file ${ev}: ${err instanceof Error ? err.message : String(err)}`);
+        const detail = `invalid or missing evidence file ${ev}: ${err instanceof Error ? err.message : String(err)}`;
+        reasons.push(detail);
+        extraExplanations.push({
+          path: ev,
+          status: "invalid_evidence",
+          verified_hash: null,
+          actual_hash: null,
+          detail,
+        });
       }
     }
   }
-  return { stale: reasons.length > 0, reasons };
+  return {
+    stale: reasons.length > 0,
+    reasons,
+    refsChecked,
+    codeRefs,
+    extraExplanations,
+    proposalChanges,
+    proposedRefs,
+  };
 }
 
 const gitDirtyCache = new Map<string, { at: number; dirty: Set<string> }>();
@@ -426,6 +849,7 @@ function gitDirtyFiles(root: string): Set<string> {
 export function classifyTask(query: string): "facts" | "behavior" | "evidence" | "maintenance" {
   if (/^(?:please\s+)?(?:plan|update|implement|change|maintain|write a plan)\b/i.test(query)) return "maintenance";
   if (
+    parseCallerIntent(query) ||
     /\b(function|rejects?|accepts?|boundary|return|implemented|implementation|component|props|hook)\b/i.test(query) ||
     /\b[a-z]{2,}[A-Z][a-zA-Z0-9]*\b/.test(query) ||
     /\b[A-Z][a-z0-9]+(?:[A-Z][a-zA-Z0-9]*)+\b/.test(query) ||
@@ -435,6 +859,58 @@ export function classifyTask(query: string): "facts" | "behavior" | "evidence" |
   }
   if (/\b(evidence|observation|sandbox|replay|validated|validation|coverage|verified|E-[a-z0-9-]+)\b/i.test(query)) return "evidence";
   return "facts";
+}
+
+const CALLER_IGNORE_TOKENS = new Set([
+  "this", "that", "these", "those", "it", "them", "function", "functions",
+  "method", "methods", "class", "classes", "symbol", "symbols", "code", "file",
+  "the", "a", "an", "for", "with", "from", "into", "on", "at", "by", "to", "in", "of",
+]);
+
+function expandTargetTokens(rawClause: string): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (tok: string) => {
+    const clean = tok.replace(/^[`'"]+|[`'"+.,:;!?]+$/g, "").replace(/\(\)$/, "");
+    if (clean.length < 2 || CALLER_IGNORE_TOKENS.has(clean.toLowerCase())) return;
+    if (!seen.has(clean)) {
+      seen.add(clean);
+      out.push(clean);
+    }
+    if (clean.includes(".")) {
+      const leaf = clean.split(".").pop();
+      if (leaf && leaf.length >= 2 && !CALLER_IGNORE_TOKENS.has(leaf.toLowerCase()) && !seen.has(leaf)) {
+        seen.add(leaf);
+        out.push(leaf);
+      }
+    }
+  };
+  for (const part of rawClause.split(/\s+(?:or|and)\s+/i)) {
+    const m = /^[`'"]?([#A-Za-z_][#A-Za-z0-9_.]*)(?:\(\))?[`'"]?/.exec(part.trim());
+    if (m) add(m[1]);
+  }
+  return out;
+}
+
+/** Detect caller-intent queries such as "who calls X", "who uses X", "where is X called/used", "where X is invoked", or "caller(s) of X". */
+export function parseCallerIntent(query: string): string[] | null {
+  const q = query.trim();
+  if (!q) return null;
+  const symClause = "([`'\"#A-Za-z_][`'\".#A-Za-z0-9_()]*(?:\\s+(?:or|and)\\s+[`'\"#A-Za-z_][`'\".#A-Za-z0-9_()]*)?)";
+  const patterns = [
+    new RegExp(`\\b(?:who|what)\\s+(?:calls?|uses?|invokes?|references?)\\s+${symClause}`, "i"),
+    new RegExp(`\\bwhich\\s+(?:[a-z]+\\s+){1,2}?(?:calls?|uses?|invokes?|references?)\\s+${symClause}`, "i"),
+    new RegExp(`\\b(?:callers?|usages|references)\\s+(?:of|to|for)\\s+${symClause}`, "i"),
+    new RegExp(`\\bwhere\\s+(?:is|are)\\s+${symClause}(?:\\s+[a-z0-9_./-]+){0,2}?\\s+(?:called|used|invoked|referenced)\\b`, "i"),
+    new RegExp(`\\bwhere\\s+${symClause}(?:\\s+[a-z0-9_./-]+){0,2}?\\s+(?:is|are)\\s+(?:called|used|invoked|referenced)\\b`, "i"),
+  ];
+  for (const re of patterns) {
+    const m = re.exec(q);
+    if (!m) continue;
+    const targets = expandTargetTokens(m[1]);
+    if (targets.length > 0) return targets;
+  }
+  return null;
 }
 
 export interface SessionSeen {
@@ -476,7 +952,7 @@ function prepareCatalogEntry(realRoot: string, relPath: string, dirSet: Set<stri
     relPath.length > 240 ||
     isAbsolute(relPath) ||
     relPath.includes("\\") ||
-    parts.some(p => !p || p === "." || p === ".." || [".git", "node_modules"].includes(p) || p.startsWith(".env"))
+    parts.some(isBlockedPathSegment)
   ) {
     return { rel: relPath, abs: "", dirAbs: "", staticError: `Unsafe relative path: ${relPath}` };
   }
@@ -500,12 +976,7 @@ function getPreparedCatalog(realRoot: string, catalogPath: string) {
   if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
     return cached;
   }
-  const rawCatalog = JSON.parse(readFileSync(catalogPath, "utf8")) as {
-    projectId?: string;
-    codeFiles?: string[];
-    records?: { path: string; topics?: string[] }[];
-    evidenceFiles?: string[];
-  };
+  const rawCatalog = parseCatalog(readFileSync(catalogPath, "utf8"));
   const dirSet = new Set<string>();
   const entries = (rawCatalog.codeFiles ?? []).map(rel => prepareCatalogEntry(realRoot, rel, dirSet));
   const prepared = { mtimeMs: st.mtimeMs, size: st.size, uniqueDirs: [...dirSet], entries, rawCatalog };
@@ -563,12 +1034,12 @@ function collectRecordCandidates(realRoot: string): string[] {
     const found: string[] = [];
     const walk = (absDir: string, relDir: string) => {
       for (const ent of readdirSync(absDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-        if (ent.name === ".git" || ent.name === "node_modules") continue;
+        if (isBlockedPathSegment(ent.name)) continue;
         const childAbs = resolve(absDir, ent.name);
         const childRel = `${relDir}/${ent.name}`;
         if (ent.isDirectory()) {
           walk(childAbs, childRel);
-        } else if (ent.name.endsWith(".md")) {
+        } else if (ent.name.toLowerCase().endsWith(".md")) {
           found.push(childRel);
         }
       }
@@ -584,29 +1055,465 @@ function collectRecordCandidates(realRoot: string): string[] {
     }
     candidates.push(...found.sort());
   }
+  // Records that the server serves from outside docs/project/ must be checked too:
+  // PROJECT.md role paths and knowledge-project.json `records[].path`.
+  const extra: string[] = [];
+  try {
+    const entryFm = parseFrontmatter(readFileSync(safeLocalFile(realRoot, "PROJECT.md"), "utf8"));
+    for (const role of RECORD_ROLES) {
+      const p = entryFm[role];
+      if (typeof p === "string" && p.endsWith(".md")) extra.push(p);
+    }
+  } catch {
+    // PROJECT.md itself is already a candidate and reports its own problems.
+  }
+  if (existsSync(resolve(realRoot, "knowledge-project.json"))) {
+    // A broken catalog throws: the caller reports it and fails closed.
+    const catalog = parseCatalog(readFileSync(safeLocalFile(realRoot, "knowledge-project.json"), "utf8"));
+    for (const r of catalog.records ?? []) {
+      if (r.path.endsWith(".md")) extra.push(r.path);
+    }
+  }
+  const seen = new Set(candidates);
+  for (const p of extra.sort()) {
+    if (!seen.has(p)) {
+      seen.add(p);
+      candidates.push(p);
+    }
+  }
   return candidates;
 }
 
-export function checkRepoDrift(root: string) {
+interface ProposalRecordEntry {
+  record: string;
+  changes: DriftProposalChange[];
+  proposedCodeRefsLine?: string;
+}
+
+function collectRepoDriftDetails(root: string, explain = false) {
   const realRoot = realpathSync(root);
+  if (!statSync(realRoot).isDirectory()) throw new Error("Project root is not a directory");
   const dirty = gitDirtyFiles(realRoot);
-  const candidates = collectRecordCandidates(realRoot);
   const stale: { record: string; reasons: string[] }[] = [];
+  const warnings: { record: string; reasons: string[] }[] = [];
+  const explanations: DriftExplanation[] = [];
+  const proposalRecords: ProposalRecordEntry[] = [];
   let checked = 0;
+  let candidates: string[];
+  try {
+    candidates = collectRecordCandidates(realRoot);
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    return {
+      realRoot,
+      report: {
+        schema: "record-drift/v1" as const,
+        valid: false,
+        checked: 0,
+        stale: [{ record: "knowledge-project.json", reasons: [reason] }],
+        ...(explain
+          ? {
+              explanations: [
+                {
+                  record: "knowledge-project.json",
+                  path: "knowledge-project.json",
+                  status: "invalid_catalog",
+                  verified_hash: null,
+                  actual_hash: null,
+                  detail: reason,
+                },
+              ],
+            }
+          : {}),
+      },
+      proposalRecords,
+    };
+  }
   for (const rel of candidates) {
     try {
       const abs = safeLocalFile(realRoot, rel);
       const text = readFileSync(abs, "utf8");
-      const fm = parseFrontmatter(text);
-      if (Array.isArray(fm.code_refs) || Array.isArray(fm.evidence) || fm.__malformedCodeRefs) checked++;
       const d = checkRecordStaleness(realRoot, text, dirty);
-      if (d.stale) stale.push({ record: rel, reasons: d.reasons });
+      checked += d.refsChecked;
+      // The verdict depends on file content only, so it matches tools/check_record_drift.py and
+      // a pre-commit run. Uncommitted edits are reported as warnings, never as a failure.
+      const hard = d.reasons.filter(r => !r.startsWith("uncommitted change in "));
+      const soft = d.reasons.filter(r => r.startsWith("uncommitted change in "));
+      if (hard.length) stale.push({ record: rel, reasons: hard });
+      if (soft.length) warnings.push({ record: rel, reasons: soft });
+      if (explain) {
+        for (const extra of d.extraExplanations) {
+          explanations.push({ record: rel, ...extra });
+        }
+        for (const ref of d.codeRefs) {
+          explanations.push({
+            record: rel,
+            path: ref.path,
+            ...(ref.symbol ? { symbol: ref.symbol } : {}),
+            ...(ref.startLine !== undefined ? { startLine: ref.startLine, endLine: ref.endLine } : {}),
+            status: ref.status,
+            verified_hash: ref.verified_hash,
+            actual_hash: ref.actual_hash,
+            detail: ref.detail,
+          });
+        }
+      }
+      if (d.proposalChanges.length > 0) {
+        proposalRecords.push({
+          record: rel,
+          changes: d.proposalChanges,
+          ...(d.proposedRefs.length > 0 ? { proposedCodeRefsLine: `code_refs: ${JSON.stringify(d.proposedRefs)}` } : {}),
+        });
+      }
     } catch (err) {
-      checked++;
-      stale.push({ record: rel, reasons: [err instanceof Error ? err.message : String(err)] });
+      const reason = err instanceof Error ? err.message : String(err);
+      stale.push({ record: rel, reasons: [reason] });
+      if (explain) {
+        explanations.push({
+          record: rel,
+          path: rel,
+          status: "invalid_record",
+          verified_hash: null,
+          actual_hash: null,
+          detail: reason,
+        });
+      }
     }
   }
-  return { schema: "record-drift/v1", valid: stale.length === 0, checked, stale };
+  return {
+    realRoot,
+    report: {
+      schema: "record-drift/v1" as const,
+      valid: stale.length === 0,
+      checked,
+      stale,
+      ...(warnings.length ? { warnings } : {}),
+      ...(explain ? { explanations } : {}),
+    },
+    proposalRecords,
+  };
+}
+
+/** The only directory a proposal may be written into, and the marker that makes a file replaceable. */
+export const PROPOSAL_DIR = "drift-proposals";
+const PROPOSAL_SCHEMA = "record-drift-proposal/v1";
+const MAX_PROPOSAL_BYTES = 16 * 1024 * 1024;
+
+function isEarlierProposal(abs: string): boolean {
+  try {
+    if (statSync(abs).size > MAX_PROPOSAL_BYTES) return false;
+    const parsed = JSON.parse(readFileSync(abs, "utf8")) as { schema?: unknown } | null;
+    return parsed?.schema === PROPOSAL_SCHEMA;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolve a proposal path to a file that is safe to write: inside PROPOSAL_DIR, reached through no
+ * symlink, and either absent or an earlier proposal.
+ */
+function resolveProposalTarget(root: string, realRoot: string, proposalPathStr: string) {
+  if (!proposalPathStr || !proposalPathStr.trim()) {
+    throw new Error("Proposal output path must be non-empty");
+  }
+  // Lexical normalisation only: nothing is followed until each component has been checked.
+  const lexical = resolve(realRoot, proposalPathStr);
+  let rel = relative(realRoot, lexical);
+  // An absolute path may spell the root through a symlink (/var for /private/var on macOS).
+  if (rel.startsWith("..") && isAbsolute(proposalPathStr)) rel = relative(resolve(root), lexical);
+  const parts = rel.split(sep);
+  if (isAbsolute(rel) || parts.length < 2 || parts[0] !== PROPOSAL_DIR || parts.includes("..")) {
+    throw new Error(`Proposals may only be written to a file inside ${PROPOSAL_DIR}/: ${proposalPathStr}`);
+  }
+  let current = realRoot;
+  let exists = false;
+  for (let i = 0; i < parts.length; i++) {
+    current = resolve(current, parts[i]);
+    let stat: Stats;
+    try {
+      stat = lstatSync(current);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+      break;
+    }
+    const last = i === parts.length - 1;
+    if (stat.isSymbolicLink()) throw new Error(`Refusing to write a proposal through a symlink: ${proposalPathStr}`);
+    if (!last && !stat.isDirectory()) throw new Error(`Not a directory on the proposal path: ${proposalPathStr}`);
+    if (last) {
+      if (!stat.isFile() || !isEarlierProposal(current)) {
+        throw new Error(`Refusing to overwrite an existing file that is not an earlier proposal: ${proposalPathStr}`);
+      }
+      exists = true;
+    }
+  }
+  return { abs: resolve(realRoot, ...parts), rel: parts.join("/"), exists };
+}
+
+function writeDriftProposalFile(root: string, realRoot: string, proposalPathStr: string, proposalRecords: ProposalRecordEntry[]): string {
+  const target = resolveProposalTarget(root, realRoot, proposalPathStr);
+  mkdirSync(dirname(target.abs), { recursive: true });
+  const payload = {
+    schema: PROPOSAL_SCHEMA,
+    generatedAt: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
+    applied: false,
+    requiresHumanReview: true,
+    staleRecords: proposalRecords,
+  };
+  const body = `${JSON.stringify(payload, null, 2)}\n`;
+  if (!target.exists) {
+    // "wx" fails rather than replace a file that appeared since the check.
+    writeFileSync(target.abs, body, { encoding: "utf8", flag: "wx" });
+  } else {
+    const tmpPath = `${target.abs}.proposal-tmp-${process.pid}`;
+    writeFileSync(tmpPath, body, { encoding: "utf8", flag: "wx" });
+    renameSync(tmpPath, target.abs);
+  }
+  return target.rel;
+}
+
+export function checkRepoDrift(root: string, opts?: { explain?: boolean }) {
+  return collectRepoDriftDetails(root, Boolean(opts?.explain)).report;
+}
+
+export function proposeRecordDrift(root: string, proposalPathStr: string, explain = false) {
+  const details = collectRepoDriftDetails(root, explain);
+  const proposalFile = writeDriftProposalFile(root, details.realRoot, proposalPathStr, details.proposalRecords);
+  return {
+    ...details.report,
+    proposalFile,
+    applied: false as const,
+    modifiedRecords: [] as string[],
+  };
+}
+
+const REFS_NAME_BASED_NOTE =
+  "Name-based AST/text call scan (not type-resolved); results may include a same-named function from another class or module.";
+
+/** Test, fixture and mock files, by directory or by each ecosystem's naming convention: `*.test.ts`, `*.spec.js`,
+ * Go `*_test.go`, Python `test_*.py` / `*_test.py`, Java/Kotlin `FooTest.java` / `FooTests.kt`. */
+export function isTestPath(rel: string): boolean {
+  return (
+    /(?:^|\/)(?:__tests__|tests?|test-utils|e2e|fixtures?|__mocks__|mocks?)\/|\.(?:test|spec|stories)\.[a-z0-9]+$|(?:^|\/)fake-[^/]+\.[a-z0-9]+$/i.test(rel) ||
+    /_test\.(?:go|py)$|(?:^|\/)test_[^/]+\.py$/i.test(rel) ||
+    /[a-z0-9]Tests?\.(?:java|kt)$/.test(rel)
+  );
+}
+
+function isDampedPath(rel: string): boolean {
+  return (
+    isTestPath(rel) ||
+    /\.d\.[cm]?ts$/i.test(rel) ||
+    /(?:^|\/)(?:generated|__generated__)\//i.test(rel)
+  );
+}
+
+function validatePathScope(realRoot: string, rawPath: string, codeFiles: string[]): (rel: string) => boolean {
+  const clean = rawPath.replace(/\/+$/, "");
+  if (
+    !clean ||
+    clean.length > 240 ||
+    isAbsolute(clean) ||
+    clean.includes("\\") ||
+    clean.split("/").some(isBlockedPathSegment)
+  ) {
+    throw new Error(`Unsafe relative path: ${rawPath}`);
+  }
+  const abs = resolve(realRoot, clean);
+  if (!abs.startsWith(realRoot + sep)) throw new Error(`Path escapes project root: ${rawPath}`);
+  let curr = realRoot;
+  for (const part of clean.split("/")) {
+    curr = resolve(curr, part);
+    try {
+      if (lstatSync(curr).isSymbolicLink()) throw new Error(`Symlink not supported: ${clean}`);
+    } catch (err) {
+      if (err instanceof Error && err.message.startsWith("Symlink not supported: ")) throw err;
+      throw new Error(`Path is not in knowledge-project.json catalog: ${clean}`);
+    }
+  }
+  const exactMatch = codeFiles.includes(clean);
+  const dirPrefix = `${clean}/`;
+  const hasDirMatches = codeFiles.some(f => f.startsWith(dirPrefix));
+  if (!exactMatch && !hasDirMatches) {
+    throw new Error(`Path is not in knowledge-project.json catalog: ${clean}`);
+  }
+  return rel => rel === clean || rel.startsWith(dirPrefix);
+}
+
+/** `enclosingSymbol` of a call made outside every symbol. */
+const MODULE_SCOPE = "(module)";
+
+function findMatchingCallLines(lines: string[], sym: SymbolEntry, callName: string): number[] {
+  const escaped = callName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const prefix = /^[A-Za-z0-9_]/.test(callName) ? "\\b" : "";
+  const callRe = new RegExp(`${prefix}${escaped}\\s*\\(`);
+  const wordRe = new RegExp(`${prefix}${escaped}\\b`);
+  const lo = Math.max(1, sym.start);
+  const hi = Math.min(lines.length, sym.end);
+
+  const codeCallLines: number[] = [];
+  const anyCallLines: number[] = [];
+  const wordLines: number[] = [];
+  for (let ln = lo; ln <= hi; ln++) {
+    const raw = lines[ln - 1] ?? "";
+    const trimmed = raw.trim();
+    const isComment = /^(?:\/\/|#|\/\*|\*)/.test(trimmed);
+    if (callRe.test(raw)) {
+      anyCallLines.push(ln);
+      if (!isComment) codeCallLines.push(ln);
+    } else if (!isComment && wordRe.test(raw)) {
+      wordLines.push(ln);
+    }
+  }
+  if (codeCallLines.length > 0) return codeCallLines;
+  if (anyCallLines.length > 0) return anyCallLines;
+  if (wordLines.length > 0) return wordLines;
+  return [lo];
+}
+
+export async function findReferences(
+  root: string,
+  symbolQuery: string | string[],
+  opts?: {
+    path?: string;
+    limit?: number;
+    preloaded?: {
+      rawCatalog: ProjectCatalog;
+      verifiedCatalog: ReturnType<typeof getVerifiedCodeFiles>;
+    };
+  },
+): Promise<FindReferencesResult> {
+  const targetList = Array.isArray(symbolQuery) ? symbolQuery : expandTargetTokens(symbolQuery);
+  const displaySymbol = Array.isArray(symbolQuery) ? targetList.join(" | ") : symbolQuery.trim();
+  if (targetList.length === 0 || !displaySymbol) {
+    throw new Error("'symbol' must be a non-empty string");
+  }
+  const limit = opts?.limit ?? 25;
+  if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1) {
+    throw new Error("'limit' must be an integer >= 1");
+  }
+
+  const realRoot = realpathSync(root);
+  let catalog: ProjectCatalog;
+  let verifiedCatalog: ReturnType<typeof getVerifiedCodeFiles>;
+  if (opts?.preloaded) {
+    catalog = opts.preloaded.rawCatalog;
+    verifiedCatalog = opts.preloaded.verifiedCatalog;
+  } else {
+    const catalogPath = safeLocalFile(realRoot, "knowledge-project.json");
+    const preparedCatalog = getPreparedCatalog(realRoot, catalogPath);
+    catalog = preparedCatalog.rawCatalog;
+    verifiedCatalog = getVerifiedCodeFiles(preparedCatalog);
+  }
+
+  const codeFiles = catalog.codeFiles ?? [];
+  const pathAllowed = opts?.path ? validatePathScope(realRoot, opts.path, codeFiles) : () => true;
+  const skippedByPath = new Map<string, string>(verifiedCatalog.skipped.map(s => [s.path, s.reason]));
+
+  const { candidates, skipped: runtimeSkipped } = await queryCallerFiles(realRoot, verifiedCatalog.files, targetList);
+  for (const s of runtimeSkipped) skippedByPath.set(s.path, s.reason);
+
+  const exactTargetSet = new Set(targetList);
+  const lowerTargetSet = new Set(targetList.map(t => t.toLowerCase()));
+  const filteredCandidates = candidates.filter(c => pathAllowed(c.rel));
+
+  // Prefer exact-case call matches across the catalog when any exist.
+  let hasExactCaseMatch = false;
+  for (const { ast } of filteredCandidates) {
+    if (ast.symbols.some(s => s.calls.some(c => exactTargetSet.has(c))) || ast.moduleCalls.some(c => exactTargetSet.has(c.name))) {
+      hasExactCaseMatch = true;
+      break;
+    }
+  }
+  const isTarget = (c: string) => (hasExactCaseMatch ? exactTargetSet.has(c) : lowerTargetSet.has(c.toLowerCase()));
+
+  const allRefs: CallerReference[] = [];
+  for (const { rel, abs, ast } of filteredCandidates) {
+    const matchingSyms = ast.symbols.filter(s => s.calls.some(isTarget));
+    const moduleMatches = ast.moduleCalls.filter(c => isTarget(c.name));
+    if (matchingSyms.length === 0 && moduleMatches.length === 0) continue;
+
+    let lines: string[];
+    try {
+      lines = readFileSync(abs, "utf8").split(/\r?\n/);
+    } catch {
+      continue;
+    }
+
+    // Collect every call line across matched symbols, keeping only the tightest (innermost) enclosing symbol per line.
+    const matchedCallNames = new Set<string>();
+    for (const s of matchingSyms) {
+      for (const c of s.calls) {
+        if (isTarget(c)) matchedCallNames.add(c);
+      }
+    }
+
+    const lineMatches = new Map<number, SymbolEntry>();
+    for (const sym of matchingSyms) {
+      for (const callName of sym.calls) {
+        if (!matchedCallNames.has(callName)) continue;
+        for (const ln of findMatchingCallLines(lines, sym, callName)) {
+          const prev = lineMatches.get(ln);
+          const span = sym.end - sym.start;
+          const prevSpan = prev ? prev.end - prev.start : Infinity;
+          if (!prev || span < prevSpan || (span === prevSpan && sym.start > prev.start)) {
+            lineMatches.set(ln, sym);
+          }
+        }
+      }
+    }
+    // Calls outside every symbol (top-level script code) are one caller per file, like one per symbol.
+    if (moduleMatches.length > 0) {
+      const first = Math.min(...moduleMatches.map(c => c.line));
+      lineMatches.set(first, { symbol: MODULE_SCOPE, kind: "module", start: first, end: first, calls: [] });
+    }
+
+    const seenCallerKeys = new Set<string>();
+    const orderedLines = [...lineMatches.entries()].sort((a, b) => a[0] - b[0]);
+    for (const [ln, sym] of orderedLines) {
+      const key = `${sym.symbol}:${sym.start}:${sym.end}`;
+      if (seenCallerKeys.has(key)) continue;
+      seenCallerKeys.add(key);
+      const lineText = (lines[ln - 1] ?? "").trim();
+      const text = lineText.length > 220 ? `${lineText.slice(0, 217)}...` : lineText;
+      allRefs.push({
+        file: rel,
+        enclosingSymbol: sym.symbol,
+        ...(sym.parent ? { parent: sym.parent } : {}),
+        kind: sym.kind,
+        start: sym.start,
+        end: sym.end,
+        line: ln,
+        text,
+      });
+    }
+  }
+
+  allRefs.sort(
+    (a, b) =>
+      Number(isDampedPath(a.file)) - Number(isDampedPath(b.file)) ||
+      a.file.localeCompare(b.file) ||
+      a.line - b.line ||
+      a.enclosingSymbol.localeCompare(b.enclosingSymbol),
+  );
+
+  const skippedFiles = [...skippedByPath.entries()]
+    .filter(([p]) => pathAllowed(p))
+    .map(([path, reason]) => ({ path, reason }))
+    .sort((a, b) => a.path.localeCompare(b.path));
+
+  const bounded = allRefs.slice(0, limit);
+  return {
+    schema: "knowledge-mcp-refs/v1",
+    projectId: catalog.projectId ?? posix.basename(realRoot),
+    symbol: displaySymbol,
+    ...(opts?.path ? { path: opts.path.replace(/\/+$/, "") } : {}),
+    note: REFS_NAME_BASED_NOTE,
+    totalReferences: allRefs.length,
+    truncated: allRefs.length > bounded.length,
+    references: bounded,
+    ...(skippedFiles.length ? { skippedFiles } : {}),
+  };
 }
 
 export async function buildProjectContext(
@@ -616,6 +1523,9 @@ export async function buildProjectContext(
   sessionSeen?: SessionSeen,
   dedup = false,
 ) {
+  if (typeof budgetTokens !== "number" || !Number.isFinite(budgetTokens) || budgetTokens <= 0) {
+    throw new Error("'budget' must be a positive number of tokens");
+  }
   const realRoot = realpathSync(root);
   const catalogPath = safeLocalFile(realRoot, "knowledge-project.json");
   const preparedCatalog = getPreparedCatalog(realRoot, catalogPath);
@@ -630,7 +1540,7 @@ export async function buildProjectContext(
   docMap.set("PROJECT.md", { topics: ["project", "status", "scope"], kind: "entry" });
   const entryText = readFileSync(safeLocalFile(realRoot, "PROJECT.md"), "utf8");
   const entryFm = parseFrontmatter(entryText);
-  for (const role of ["scope", "architecture", "roadmap", "decisions", "worklog"]) {
+  for (const role of RECORD_ROLES) {
     const p = entryFm[role];
     if (typeof p === "string") docMap.set(p, { topics: [role], kind: "record" });
   }
@@ -653,7 +1563,16 @@ export async function buildProjectContext(
       const abs = safeLocalFile(realRoot, rel);
       const text = readFileSync(abs, "utf8");
       const drift = checkRecordStaleness(realRoot, text, dirty);
-      docs.push({ path: rel, text, kind: meta.kind, topics: meta.topics, stale: drift.stale, staleReasons: drift.reasons });
+      const hardReasons = drift.reasons.filter(r => !r.startsWith("uncommitted change in "));
+      docs.push({
+        path: rel,
+        text,
+        kind: meta.kind,
+        topics: meta.topics,
+        stale: drift.stale,
+        staleReasons: drift.reasons.length ? drift.reasons : hardReasons,
+        codeRefs: drift.codeRefs,
+      });
     } catch {
       // Skip missing optional record
     }
@@ -684,30 +1603,60 @@ export async function buildProjectContext(
     }
   }
 
-  // 2. O(k) Inverted-index symbol lookup across ALL cataloged files (no 64-file cap!)
+  // 2. Caller-intent reference inversion or O(k) inverted-index symbol lookup across ALL cataloged files
   const codeFiles = catalog.codeFiles ?? [];
-  const symbolCandidates: { file: string; entry: SymbolEntry; score: number; rankScore: number; abs: string; exactBonus: number }[] = [];
+  const symbolCandidates: { file: string; entry: SymbolEntry; score: number; rankScore: number; abs: string; exactBonus: number; nonProd: boolean }[] = [];
+  const callerTargets = parseCallerIntent(query);
   const runCodeSearch = task === "behavior" || task === "maintenance" || qTokens.size >= 2;
   const verifiedCatalog = getVerifiedCodeFiles(preparedCatalog);
   const resolvedFiles = runCodeSearch ? verifiedCatalog.files : [];
   const skippedByPath = new Map<string, string>(verifiedCatalog.skipped.map(s => [s.path, s.reason]));
 
-  if (runCodeSearch) {
+  let matchedCallers: CallerReference[] = [];
+  if (callerTargets) {
+    const callerRes = await findReferences(realRoot, callerTargets, {
+      limit: 25,
+      preloaded: { rawCatalog: catalog, verifiedCatalog },
+    });
+    for (const s of callerRes.skippedFiles ?? []) skippedByPath.set(s.path, s.reason);
+    matchedCallers = callerRes.references;
+  }
+
+  if (runCodeSearch && matchedCallers.length === 0) {
     const queryWords = new Set(query.toLowerCase().match(/[a-z0-9_]+/g) ?? []);
     const queryRawWords = new Set(query.match(/[a-zA-Z0-9_]+/g) ?? []);
+    const queryAllCaps = new Set((query.match(/\b[A-Z][A-Z0-9_]{1,}\b/g) ?? []).map(w => w.toLowerCase()));
+    const queryWordsWithUpper = new Set(
+      (query.match(/\b[a-zA-Z0-9_]+\b/g) ?? []).filter(w => /[A-Z]/.test(w)).map(w => w.toLowerCase()),
+    );
+    const queryFileMentions = new Set(
+      (query.toLowerCase().match(/\b[a-z0-9._-]+\.(?:[tj]sx?|mjs|cjs|py|go|rs|java|cpp|h|c|bash|sh)\b/g) ?? []),
+    );
+    const queryWantsTests = /\b(?:tests?|specs?|fixtures?|mocks?|fake|e2e|assert(?:s|ions?)?|expect)\b/i.test(query);
+    const queryWantsDts = /(?:\.d\.ts|type\s+definitions?|generated\s+types?)\b/i.test(query);
     const qTokArr = [...qTokens];
     const queryCallSet = new Set([...query.matchAll(/\b([a-zA-Z_][a-zA-Z0-9_]*)\s*\(/g)].map(m => m[1].toLowerCase()));
     const { candidates, skipped: runtimeSkipped } = await queryCandidateFiles(realRoot, resolvedFiles, qTokens, query);
     for (const s of runtimeSkipped) skippedByPath.set(s.path, s.reason);
     const indexedCount = Math.max(1, getIndexedFileCount(realRoot));
     const tokenIdf = new Map<string, number>();
+    const tokenDf = new Map<string, number>();
     for (const t of qTokArr) {
       const df = getTokenFileFreq(realRoot, t);
+      tokenDf.set(t, df);
       tokenIdf.set(t, df > 0 ? Math.log(1 + indexedCount / (1 + df)) : 0);
     }
 
     for (const { rel, abs, ast } of candidates) {
       const pathTokenSet = ast.pathTokenSet;
+      const fileBaseLower = posix.basename(rel).toLowerCase();
+      const fileMentioned = queryFileMentions.has(fileBaseLower);
+      const isDampedTestFile =
+        !queryWantsTests &&
+        isTestPath(rel);
+      const isDampedGeneratedOrDts =
+        !queryWantsDts && (/\.d\.[cm]?ts$/i.test(rel) || /(?:^|\/)(?:generated|__generated__)\//i.test(rel));
+      const isDampedNonProd = isDampedTestFile || isDampedGeneratedOrDts;
       for (const sym of ast.symbols) {
         const symLower = sym.symbol.toLowerCase();
         const allowExact = sym.symbol.length >= 3 || (sym.symbol.length === 2 && !SHORT_STOPWORDS.has(symLower));
@@ -756,73 +1705,272 @@ export async function buildProjectContext(
           if (inSym || inPath || inBody) matchedConcepts++;
         }
 
-        if (sym.parent && !exactMatch) continue; // Nested methods surface unless explicitly named
-        const isSpecificIdent =
-          /^[A-Z]/.test(sym.symbol) ||
-          /[_A-Z.]/.test(sym.symbol.slice(1)) ||
+        // Methods surface when named exactly, or when their own name carries a query concept and the method
+        // matches at least two concepts overall. In class- and receiver-heavy code (Python, Go, Java) most logic
+        // lives in methods, and the enclosing class is usually too large to inline.
+        if (sym.parent && !exactMatch && !(symMatched >= 1 && matchedConcepts >= 2)) continue;
+        const allCapsCaseConflict = exactMatch && !exactCase && /[a-z]/.test(sym.symbol) && queryAllCaps.has(symLower);
+        const proseUpperConflict =
+          exactMatch &&
+          !exactCase &&
+          !symLower.includes("_") &&
+          /^[A-Z]/.test(sym.symbol) &&
+          !queryWordsWithUpper.has(symLower);
+        const caseConflict = allCapsCaseConflict || proseUpperConflict;
+        const rarePlainToken =
+          sym.symbol.length >= 5 &&
+          !COMMON_PROSE_SYMBOLS.has(symLower) &&
+          getExactSymbolFileFreq(realRoot, symLower) <= Math.max(3, Math.floor(indexedCount * 0.03));
+        const rawSpecific =
+          /[_A-Z.]/.test(sym.symbol) ||
           queryCallSet.has(symLower) ||
-          (sym.symbol.length >= 5 && !COMMON_PROSE_SYMBOLS.has(symLower));
-        const exactBonus = exactMatch ? (isSpecificIdent ? 12 : bodyMatched + pathMatched > 0 ? 4 : 1.5) : 0;
-        const score = exactBonus + symScore + pathScore + bodyScore;
-        const rankScore = score + (exactMatch && exactCase ? (isSpecificIdent ? 8 : 1) : 0);
-        if ((exactMatch && exactBonus >= 10) || matchedConcepts >= 2 || (qTokArr.length <= 1 && matchedConcepts >= 1 && score >= 1)) {
-          symbolCandidates.push({ file: rel, entry: sym, score, rankScore, abs, exactBonus });
+          rarePlainToken;
+        const isSpecificIdent = rawSpecific && !caseConflict && !isDampedNonProd;
+        const exactBonus = isDampedNonProd
+          ? 0
+          : exactMatch && !caseConflict
+            ? (isSpecificIdent ? 12 : bodyMatched + pathMatched > 0 ? 3 : 0)
+            : 0;
+        const fileMentionBonus =
+          fileMentioned && !isDampedNonProd && matchedConcepts >= 1
+            ? Math.round(15 + Math.log(1 + indexedCount) * 4)
+            : 0;
+        const rawScore = exactBonus + fileMentionBonus + symScore + pathScore + bodyScore;
+        const dampFactor = isDampedNonProd ? 0.25 : 1;
+        const score = rawScore * dampFactor;
+        const rankScore = (rawScore + (exactMatch && exactCase && !caseConflict && !isDampedNonProd ? (isSpecificIdent ? 8 : 1) : 0)) * dampFactor;
+        if ((exactMatch && exactBonus >= 10) || matchedConcepts >= 2 || (fileMentioned && matchedConcepts >= 1 && !isDampedNonProd) || (qTokArr.length <= 1 && matchedConcepts >= 1 && score >= 1)) {
+          symbolCandidates.push({ file: rel, entry: sym, score, rankScore, abs, exactBonus, nonProd: isDampedNonProd });
         }
       }
     }
     symbolCandidates.sort((a, b) => b.rankScore - a.rankScore || b.score - a.score || a.file.localeCompare(b.file) || a.entry.start - b.entry.start);
+    // Production first: test names often concatenate the very concepts a question uses
+    // (TestMiddlewareAbortHandlersChainAndNext), so damping alone lets them crowd out the code under test.
+    // When enough production symbols qualify, tests and generated files go after all of them.
+    if (symbolCandidates.filter(c => !c.nonProd).length >= 3) {
+      const prod = symbolCandidates.filter(c => !c.nonProd);
+      const rest = symbolCandidates.filter(c => c.nonProd);
+      symbolCandidates.splice(0, symbolCandidates.length, ...prod, ...rest);
+    }
   }
 
   // 3. Package bounded records + complete code bodies + outlines for oversized symbols
   const codeBlocks: CodeBlock[] = [];
   const outlines: OutlinePreview[] = [];
   const omitted: string[] = [];
+  // Code attached because a record pins it, as opposed to code found by the query in a pinned file.
+  const pinAttachments = new WeakSet<CodeBlock>();
 
   const maxTotalBudgetChars = Math.max(250, budgetTokens * 4);
-  const maxDocChars = Math.min(12000, Math.floor(maxTotalBudgetChars * 0.75));
+  // When the query matched code or callers, records may take at most half the budget so code still fits.
+  const docShare = matchedCallers.length > 0 || symbolCandidates.length > 0 ? 0.5 : 0.75;
+  const maxDocChars = Math.min(12000, Math.floor(maxTotalBudgetChars * docShare));
+  const docVerifiedRefs = (d: RecordDoc) =>
+    d.codeRefs.length > 0
+      ? d.codeRefs
+          .filter(r => r.status === "verified")
+          .map(r => ({
+            path: r.path,
+            ...(r.symbol ? { symbol: r.symbol } : {}),
+            verified_hash: r.verified_hash,
+          }))
+      : undefined;
+  const docExtraCost = (d: RecordDoc) => {
+    const vr = docVerifiedRefs(d);
+    return vr ? JSON.stringify(vr).length + 32 : 0;
+  };
   const boundedDocs: RecordDoc[] = [];
   let usedDocChars = 0;
   for (const doc of selectedDocs) {
+    const extraCost = docExtraCost(doc);
     if (boundedDocs.length === 0) {
-      if (doc.text.length > maxDocChars) {
-        const slicedText = `${doc.text.slice(0, Math.max(80, maxDocChars - 24))}\n...[truncated to budget]`;
+      const maxText = Math.max(80, maxDocChars - extraCost);
+      if (doc.text.length > maxText) {
+        const slicedText = `${doc.text.slice(0, Math.max(40, maxText - 24))}\n...[truncated to budget]`;
         boundedDocs.push({ ...doc, text: slicedText });
-        usedDocChars += slicedText.length;
+        usedDocChars += slicedText.length + extraCost;
         omitted.push(`${doc.path}:truncated_to_budget`);
       } else {
         boundedDocs.push(doc);
-        usedDocChars += doc.text.length;
+        usedDocChars += doc.text.length + extraCost;
       }
       continue;
     }
-    if (usedDocChars + doc.text.length > maxDocChars) {
+    if (usedDocChars + doc.text.length + extraCost > maxDocChars) {
       omitted.push(`${doc.path}:record_exceeds_budget`);
       continue;
     }
     boundedDocs.push(doc);
-    usedDocChars += doc.text.length;
+    usedDocChars += doc.text.length + extraCost;
   }
 
   const maxSymbols = 5;
   const maxTotalLines = 240;
-  const maxTotalChars = Math.min(9000, Math.max(100, budgetTokens * 3));
+  // Code and outlines share what the records left of the budget (minus a JSON envelope reserve),
+  // so records + code + outlines stay within `budget` instead of each taking their own share.
+  const ENVELOPE_RESERVE_CHARS = 900; // envelope fields plus the `omitted` list
+  // Costs are measured on the JSON-escaped text plus per-item metadata, which is what the client receives.
+  const ITEM_OVERHEAD_CHARS = 180;
+  const jsonCost = (text: string) => JSON.stringify(text).length + ITEM_OVERHEAD_CHARS;
+  const usedDocCost = boundedDocs.reduce((sum, d) => sum + jsonCost(d.text) + docExtraCost(d), 0);
+  const remainingChars = Math.max(0, maxTotalBudgetChars - usedDocCost - ENVELOPE_RESERVE_CHARS);
+  // Full bodies are capped well below the budget: past the first few hits most inlined bodies are not the answer,
+  // and every char is re-read on each later turn. What does not fit goes out as `related` pointers instead.
+  const MAX_BODY_CHARS = 4000;
+  const maxTotalChars = Math.min(MAX_BODY_CHARS, remainingChars);
   let usedLines = 0;
   let usedChars = 0;
   let usedOutlineChars = 0;
   const maxOutlines = 2;
-  const maxOutlineChars = 3500;
+  const maxOutlineChars = Math.min(3500, remainingChars);
 
-  const topCand = symbolCandidates[0];
+  if (matchedCallers.length > 0) {
+    for (const refItem of matchedCallers) {
+      const cost = jsonCost(refItem.text);
+      if (usedChars + cost > maxTotalChars) {
+        omitted.push(`${refItem.file}#${refItem.enclosingSymbol}:reference_exceeds_budget`);
+        continue;
+      }
+      usedChars += cost;
+      codeBlocks.push({
+        ref: `C${codeBlocks.length + 1}`,
+        path: refItem.file,
+        symbol: refItem.enclosingSymbol,
+        ...(refItem.parent ? { parent: refItem.parent } : {}),
+        kind: refItem.kind,
+        start: refItem.start,
+        end: refItem.end,
+        line: refItem.line,
+        text: refItem.text,
+        completeSymbol: false,
+      });
+    }
+  } else {
+    const isEnclosedByAddedBlock = (file: string, start: number, end: number) =>
+      codeBlocks.some(b => b.path === file && b.start <= start && end <= b.end);
+
+    // Attach pinned code directly from returned records so the caller receives live code alongside records.
+    const MAX_PINNED_WHOLE_FILE_LINES = 200;
+    const pinnedOrderedDocs = [
+      ...boundedDocs.filter(d => d.path !== "PROJECT.md"),
+      ...boundedDocs.filter(d => d.path === "PROJECT.md"),
+    ];
+    const pinTasks: { doc: RecordDoc; ref: CodeRefVerification }[] = [];
+    const seenPinKeys = new Set<string>();
+    const pinnedMetaByPath = new Map<string, { docPath: string; status: string }>();
+    for (const doc of pinnedOrderedDocs) {
+      const resolvable = doc.codeRefs.filter(
+        r => r.status === "verified" || r.status === "stale_hash" || r.status === "short_hash",
+      );
+      const prioritized = [
+        ...resolvable.filter(r => r.status === "verified" && r.symbol),
+        ...resolvable.filter(r => r.status === "verified" && !r.symbol),
+        ...resolvable.filter(r => r.status !== "verified" && r.symbol),
+        ...resolvable.filter(r => r.status !== "verified" && !r.symbol),
+      ];
+      for (const ref of prioritized) {
+        const key = `${ref.path}#${ref.symbol ?? "(file)"}`;
+        if (seenPinKeys.has(key)) continue;
+        seenPinKeys.add(key);
+        if (!pinnedMetaByPath.has(ref.path)) {
+          pinnedMetaByPath.set(ref.path, { docPath: doc.path, status: ref.status });
+        }
+        pinTasks.push({ doc, ref });
+      }
+    }
+
+    const hasExternalCandidates = symbolCandidates.some(c => !pinnedMetaByPath.has(c.file));
+    const pinnedCharsCap =
+      hasExternalCandidates && maxTotalChars >= 4500 ? Math.max(0, maxTotalChars - 2400) : maxTotalChars;
+    let pinnedAdded = 0;
+    let pinnedLinesAdded = 0;
+    const deferredPinnedOutlines: { doc: RecordDoc; ref: CodeRefVerification; lines: string[] }[] = [];
+
+    for (const { doc, ref } of pinTasks) {
+      const ext = posix.extname(ref.path).toLowerCase();
+      let abs: string;
+      let lines: string[];
+      try {
+        abs = CODE_EXTENSIONS.has(ext) ? safeLocalCodeFile(realRoot, ref.path) : safeLocalFile(realRoot, ref.path);
+        lines = readFileSync(abs, "utf8").replace(LINE_BREAKS, "\n").split("\n");
+      } catch {
+        omitted.push(`${pinLabel(ref.path, ref.symbol)}:pinned_code_unreadable`);
+        continue;
+      }
+
+      if (ref.symbol && ref.startLine !== undefined && ref.endLine !== undefined) {
+        if (isEnclosedByAddedBlock(ref.path, ref.startLine, ref.endLine)) continue;
+        const slice = lines.slice(ref.startLine - 1, ref.endLine).join("\n");
+        const count = ref.endLine - ref.startLine + 1;
+        const cost = jsonCost(slice);
+        if (count <= 260 && usedChars + usedOutlineChars + cost <= pinnedCharsCap) {
+          usedChars += cost;
+          usedLines += count;
+          pinnedAdded++;
+          pinnedLinesAdded += count;
+          const block: CodeBlock = {
+            ref: `C${codeBlocks.length + 1}`,
+            path: ref.path,
+            symbol: ref.symbol,
+            ...(ref.parent ? { parent: ref.parent } : {}),
+            kind: ref.kind ?? "symbol",
+            start: ref.startLine,
+            end: ref.endLine,
+            ...pinFields(doc.path, ref.status),
+            text: slice,
+            completeSymbol: true,
+          };
+          pinAttachments.add(block);
+          codeBlocks.push(block);
+        } else {
+          omitted.push(`${ref.path}#${ref.symbol}:pinned_symbol_exceeds_budget`);
+          deferredPinnedOutlines.push({ doc, ref, lines });
+        }
+      } else {
+        if (codeBlocks.some(b => b.path === ref.path && b.symbol === "(file)")) continue;
+        const fullText = lines.join("\n");
+        const cost = jsonCost(fullText);
+        if (lines.length <= MAX_PINNED_WHOLE_FILE_LINES && usedChars + usedOutlineChars + cost <= pinnedCharsCap) {
+          usedChars += cost;
+          usedLines += lines.length;
+          pinnedAdded++;
+          pinnedLinesAdded += lines.length;
+          const block: CodeBlock = {
+            ref: `C${codeBlocks.length + 1}`,
+            path: ref.path,
+            symbol: "(file)",
+            kind: "file",
+            start: 1,
+            end: lines.length,
+            ...pinFields(doc.path, ref.status),
+            text: fullText,
+            completeSymbol: true,
+          };
+          pinAttachments.add(block);
+          codeBlocks.push(block);
+        } else {
+          // Named here, whether or not an outline or another block from the file goes out later.
+          omitted.push(`${ref.path}:pinned_code_exceeds_budget`);
+          deferredPinnedOutlines.push({ doc, ref, lines });
+        }
+      }
+    }
+
+    const queryMaxSymbols = Math.min(10, maxSymbols + pinnedAdded);
+    const queryMaxTotalLines = Math.min(420, maxTotalLines + pinnedLinesAdded);
+
+    const topCand = symbolCandidates[0];
+  const topSemantic = Math.max(0, (topCand?.score ?? 0) - (topCand?.exactBonus ?? 0));
   const filteredCandidates = topCand
     ? symbolCandidates.filter(c =>
         c.exactBonus >= 10 ||
-        c.score >= topCand.score * (topCand.exactBonus >= 10 ? 0.55 : 0.5),
+        (c.file === topCand.file && c.score >= Math.max(2, topSemantic * 0.45)) ||
+        c.score >= Math.max(topCand.score * 0.5, topSemantic * 0.55),
       )
     : [];
 
   const chosenCands = new Set<string>();
-  const isEnclosedByAddedBlock = (file: string, start: number, end: number) =>
-    codeBlocks.some(b => b.path === file && b.start <= start && end <= b.end);
 
   const distinctExactCands: typeof filteredCandidates = [];
   const seenExactLower = new Set<string>();
@@ -837,15 +1985,15 @@ export async function buildProjectContext(
   const orderedPrimary = [...distinctExactCands, ...filteredCandidates.filter(c => !distinctExactSet.has(c))];
   const primaryCap =
     filteredCandidates.length > 0 && (filteredCandidates[0].entry.calls.length > 0 || filteredCandidates[1]?.entry.calls.length > 0)
-      ? Math.max(Math.min(3, maxSymbols), Math.min(maxSymbols, distinctExactCands.length))
-      : maxSymbols;
+      ? Math.max(Math.min(3, queryMaxSymbols), Math.min(queryMaxSymbols, distinctExactCands.length))
+      : queryMaxSymbols;
 
   const appendPrimaryCand = async (cand: (typeof filteredCandidates)[number]) => {
     const candKey = `${cand.file}#${cand.entry.symbol}:${cand.entry.start}`;
     if (chosenCands.has(candKey)) return;
     chosenCands.add(candKey);
     if (isEnclosedByAddedBlock(cand.file, cand.entry.start, cand.entry.end)) return;
-    if (codeBlocks.length >= maxSymbols && outlines.length >= maxOutlines) return;
+    if (codeBlocks.length >= queryMaxSymbols && outlines.length >= maxOutlines) return;
     let lines: string[];
     try {
       lines = readFileSync(cand.abs, "utf8").split(/\r?\n/);
@@ -854,7 +2002,8 @@ export async function buildProjectContext(
     }
     const slice = lines.slice(cand.entry.start - 1, cand.entry.end).join("\n");
     const count = cand.entry.end - cand.entry.start + 1;
-    if (codeBlocks.length >= maxSymbols || usedLines + count > maxTotalLines || usedChars + slice.length > maxTotalChars) {
+    const pinMeta = pinnedMetaByPath.get(cand.file);
+    if (codeBlocks.length >= queryMaxSymbols || usedLines + count > queryMaxTotalLines || usedChars + usedOutlineChars + jsonCost(slice) > maxTotalChars) {
       omitted.push(`${cand.file}#${cand.entry.symbol}:complete_body_exceeds_budget`);
       if (outlines.length < maxOutlines && usedOutlineChars < maxOutlineChars) {
         let ast;
@@ -867,8 +2016,9 @@ export async function buildProjectContext(
           .filter(s => s.parent === cand.entry.symbol)
           .slice(0, 10)
           .map(s => ({ symbol: s.symbol, kind: s.kind, start: s.start, end: s.end }));
+        // A short head: innerSymbols (with line ranges) and `related` are what point the agent at the right lines.
         const headPreview = lines
-          .slice(cand.entry.start - 1, Math.min(cand.entry.end, cand.entry.start + 19))
+          .slice(cand.entry.start - 1, Math.min(cand.entry.end, cand.entry.start + 5))
           .join("\n");
         const entry: OutlinePreview = {
           path: cand.file,
@@ -880,9 +2030,10 @@ export async function buildProjectContext(
           headPreview,
           innerSymbols: inner,
           note: "Use get_file_outline or read_code_range for targeted slices before editing.",
+          ...(pinMeta ? pinFields(pinMeta.docPath, pinMeta.status) : {}),
         };
         const estChars = JSON.stringify(entry).length;
-        if (usedOutlineChars + estChars <= maxOutlineChars || outlines.length === 0) {
+        if (usedChars + usedOutlineChars + estChars <= remainingChars && usedOutlineChars + estChars <= maxOutlineChars) {
           outlines.push(entry);
           usedOutlineChars += estChars;
         }
@@ -890,7 +2041,7 @@ export async function buildProjectContext(
       return;
     }
     usedLines += count;
-    usedChars += slice.length;
+    usedChars += jsonCost(slice);
     codeBlocks.push({
       ref: `C${codeBlocks.length + 1}`,
       path: cand.file,
@@ -898,6 +2049,7 @@ export async function buildProjectContext(
       kind: cand.entry.kind,
       start: cand.entry.start,
       end: cand.entry.end,
+      ...(pinMeta ? pinFields(pinMeta.docPath, pinMeta.status) : {}),
       text: slice,
       completeSymbol: true,
       ...(cand.entry.calls.length ? { directCalls: cand.entry.calls } : {}),
@@ -905,7 +2057,7 @@ export async function buildProjectContext(
   };
 
   for (const cand of orderedPrimary.slice(0, primaryCap)) {
-    if (codeBlocks.length >= maxSymbols) break;
+    if (codeBlocks.length >= queryMaxSymbols) break;
     await appendPrimaryCand(cand);
   }
 
@@ -925,7 +2077,7 @@ export async function buildProjectContext(
       neededCallees.add(callee);
     }
   }
-  if (neededCallees.size > 0 && codeBlocks.length < maxSymbols) {
+  if (neededCallees.size > 0 && codeBlocks.length < queryMaxSymbols) {
     const calleeFiles = lookupExactSymbolFiles(realRoot, neededCallees);
     const calleeOptions: {
       rel: string;
@@ -963,7 +2115,7 @@ export async function buildProjectContext(
     calleeOptions.sort((a, b) => b.relevance - a.relevance || a.rel.localeCompare(b.rel) || a.sym.start - b.sym.start);
 
     for (const opt of calleeOptions) {
-      if (codeBlocks.length >= maxSymbols || neededCallees.size === 0) break;
+      if (codeBlocks.length >= queryMaxSymbols || neededCallees.size === 0) break;
       if (!neededCallees.has(opt.sym.symbol)) continue;
       if (isEnclosedByAddedBlock(opt.rel, opt.sym.start, opt.sym.end)) {
         neededCallees.delete(opt.sym.symbol);
@@ -971,13 +2123,14 @@ export async function buildProjectContext(
       }
       const slice = opt.lines.slice(opt.sym.start - 1, opt.sym.end).join("\n");
       const count = opt.sym.end - opt.sym.start + 1;
-      if (usedLines + count > maxTotalLines || usedChars + slice.length > maxTotalChars) {
+      if (usedLines + count > queryMaxTotalLines || usedChars + usedOutlineChars + jsonCost(slice) > maxTotalChars) {
         omitted.push(`${opt.rel}#${opt.sym.symbol}:complete_body_exceeds_budget`);
         neededCallees.delete(opt.sym.symbol);
         continue;
       }
+      const pinMeta = pinnedMetaByPath.get(opt.rel);
       usedLines += count;
-      usedChars += slice.length;
+      usedChars += jsonCost(slice);
       codeBlocks.push({
         ref: `C${codeBlocks.length + 1}`,
         path: opt.rel,
@@ -985,6 +2138,7 @@ export async function buildProjectContext(
         kind: opt.sym.kind,
         start: opt.sym.start,
         end: opt.sym.end,
+        ...(pinMeta ? pinFields(pinMeta.docPath, pinMeta.status) : {}),
         text: slice,
         completeSymbol: true,
         ...(opt.sym.calls.length ? { directCalls: opt.sym.calls } : {}),
@@ -996,11 +2150,81 @@ export async function buildProjectContext(
   }
 
   for (const cand of orderedPrimary.slice(primaryCap)) {
-    if (codeBlocks.length >= maxSymbols) break;
+    if (codeBlocks.length >= queryMaxSymbols) break;
     await appendPrimaryCand(cand);
   }
 
-  const evidenceAlerts: { id: string; path: string; status: "stale" | "failed" }[] = [];
+  // Fallback outline for oversized pinned files that did not already surface via symbol bodies above.
+  // Every deferred pin was already named in `omitted` when it was deferred.
+  for (const { doc, ref, lines } of deferredPinnedOutlines) {
+    if (codeBlocks.some(b => b.path === ref.path) || outlines.some(o => o.path === ref.path)) continue;
+    if (outlines.length >= maxOutlines || usedOutlineChars >= maxOutlineChars) continue;
+    const startLine = ref.startLine ?? 1;
+    const endLine = ref.endLine ?? lines.length;
+    let pinnable: PinSymbol[] = [];
+    try {
+      pinnable = listPinSymbols(ref.path, lines.join("\n"));
+    } catch {
+      // No parser verdict: the preview goes out without inner symbols.
+    }
+    const inner = pinnable
+      .filter(s => !s.parent)
+      .slice(0, 10)
+      .map(s => ({ symbol: s.name, kind: s.kind, start: s.start, end: s.end }));
+    const entry: OutlinePreview = {
+      path: ref.path,
+      symbol: ref.symbol ?? "(file)",
+      start: startLine,
+      end: endLine,
+      totalLines: endLine - startLine + 1,
+      completeSymbol: false,
+      headPreview: lines.slice(startLine - 1, Math.min(endLine, startLine + 19)).join("\n"),
+      innerSymbols: inner,
+      note: "Pinned code exceeded inline budget; use get_file_outline or read_code_range for slices.",
+      ...pinFields(doc.path, ref.status),
+    };
+    const estChars = JSON.stringify(entry).length;
+    if (usedChars + usedOutlineChars + estChars <= remainingChars && usedOutlineChars + estChars <= maxOutlineChars) {
+      outlines.push(entry);
+      usedOutlineChars += estChars;
+    }
+  }
+  }
+
+  // Pointers to the next-best production symbols that did not go out as full bodies: path, line range and the
+  // declaration line, so the agent can read_code_range the right lines instead of re-searching. About 150 chars
+  // each, against several KB for a body.
+  const related: { path: string; symbol: string; start: number; end: number; signature: string }[] = [];
+  const MAX_RELATED = 6;
+  const relatedFloor = (symbolCandidates[0]?.score ?? 0) * 0.3;
+  const shownKeys = new Set([...codeBlocks, ...outlines].map(b => `${b.path}#${b.symbol}:${b.start}`));
+  const relatedLines = new Map<string, string[]>();
+  for (const cand of symbolCandidates) {
+    if (related.length >= MAX_RELATED) break;
+    if (cand.nonProd || cand.score < relatedFloor) continue;
+    const key = `${cand.file}#${cand.entry.symbol}:${cand.entry.start}`;
+    if (shownKeys.has(key)) continue;
+    if (codeBlocks.some(b => b.path === cand.file && b.start <= cand.entry.start && b.end >= cand.entry.end)) continue;
+    let lines = relatedLines.get(cand.abs);
+    if (!lines) {
+      try {
+        lines = readFileSync(cand.abs, "utf8").split(/\r?\n/);
+      } catch {
+        continue;
+      }
+      relatedLines.set(cand.abs, lines);
+    }
+    shownKeys.add(key);
+    related.push({
+      path: cand.file,
+      symbol: cand.entry.symbol,
+      start: cand.entry.start,
+      end: cand.entry.end,
+      signature: (lines[cand.entry.start - 1] ?? "").trim().slice(0, 120),
+    });
+  }
+
+  const evidenceAlerts: { id: string; path: string; status: "stale" | "failed" | "unverifiable" }[] = [];
   for (const evPath of catalog.evidenceFiles ?? []) {
     try {
       const absEv = safeLocalFile(realRoot, evPath);
@@ -1010,39 +2234,134 @@ export async function buildProjectContext(
         sourceDigests?: Record<string, string>;
       };
       let stale = false;
+      let unverifiable = false;
       for (const [srcRel, expected] of Object.entries(ev.sourceDigests ?? {})) {
-        try {
-          const actual = sha256(readFileSync(safeLocalFile(realRoot, srcRel)));
-          if (actual !== expected) stale = true;
-        } catch {
-          stale = true;
-        }
+        const state = sourceDigestState(realRoot, srcRel, expected);
+        if (state === "mismatch") stale = true;
+        else if (state === "unverifiable") unverifiable = true;
       }
       if (stale) {
         evidenceAlerts.push({ id: ev.id ?? evPath, path: evPath, status: "stale" });
       } else if (ev.outcome === "failed") {
         evidenceAlerts.push({ id: ev.id ?? evPath, path: evPath, status: "failed" });
+      } else if (unverifiable) {
+        evidenceAlerts.push({ id: ev.id ?? evPath, path: evPath, status: "unverifiable" });
       }
     } catch {
       // Skip malformed/missing evidence files
     }
   }
 
+  // Keep the `omitted` list itself bounded: it is a pointer to what was left out, not a second payload.
+  // Everything cut from it is counted in `more_omitted:N`, and pinned code is named before anything else.
+  const MAX_OMITTED_ENTRIES = 6;
+  const MORE_OMITTED = "more_omitted:";
+  const trimOmitted = () => {
+    let extra = 0;
+    const named: string[] = [];
+    for (const entry of omitted) {
+      if (entry.startsWith(MORE_OMITTED)) extra += Number(entry.slice(MORE_OMITTED.length)) || 0;
+      else named.push(entry);
+    }
+    if (named.length <= MAX_OMITTED_ENTRIES && extra === 0) return;
+    const keep = new Set<number>();
+    named.forEach((entry, i) => {
+      if (keep.size < MAX_OMITTED_ENTRIES && PINNED_OMISSION.test(entry)) keep.add(i);
+    });
+    named.forEach((_, i) => {
+      if (keep.size < MAX_OMITTED_ENTRIES) keep.add(i);
+    });
+    const kept = named.filter((_, i) => keep.has(i));
+    extra += named.length - kept.length;
+    omitted.length = 0;
+    omitted.push(...kept, ...(extra ? [`${MORE_OMITTED}${extra}`] : []));
+  };
+  trimOmitted();
+
+  // Stale reasons and the echoed query are bounded too: a record with hundreds of broken refs, or a huge
+  // query, must not blow through `budget` (the guard below never drops the entry record).
+  const MAX_STALE_REASONS = 5;
+  const MAX_ECHOED_QUERY_CHARS = 240;
+  const echoedQuery = query.length > MAX_ECHOED_QUERY_CHARS ? `${query.slice(0, MAX_ECHOED_QUERY_CHARS)}...[truncated]` : query;
+  // A record whose pin no longer verifies says so for each piece of code attached under that pin.
+  const attachedStaleReasons = (docPath: string) => [
+    ...codeBlocks
+      .filter(b => b.stale && b.pinnedBy === docPath)
+      .map(b => `attached ${b.ref} ${pinLabel(b.path, b.symbol)} is stale (${b.pinStatus}): current code, not what this record verified`),
+    ...outlines
+      .filter(o => o.stale && o.pinnedBy === docPath)
+      .map(o => `outline of ${pinLabel(o.path, o.symbol)} is stale (${o.pinStatus}): current code, not what this record verified`),
+  ];
+
+  const buildFormattedDoc = (d: RecordDoc, i: number, textOmitted: boolean) => {
+    const verifiedRefs = docVerifiedRefs(d);
+    const staleReasons = [...d.staleReasons, ...attachedStaleReasons(d.path)];
+    return {
+      ref: `R${i}`,
+      path: d.path,
+      stale: d.stale || staleReasons.length > d.staleReasons.length,
+      ...(staleReasons.length ? { staleReasons: staleReasons.slice(0, MAX_STALE_REASONS) } : {}),
+      ...(staleReasons.length > MAX_STALE_REASONS ? { staleReasonsOmitted: staleReasons.length - MAX_STALE_REASONS } : {}),
+      ...(verifiedRefs ? { verifiedCodeRefs: verifiedRefs } : {}),
+      ...(textOmitted ? { alreadySentInSession: true } : { text: d.text }),
+    };
+  };
+
+  // Build allSkipped now so the serialisedSize guard can reference it.
+  const allSkipped: SkippedCatalogFile[] = [...skippedByPath.entries()]
+    .map(([path, reason]) => ({ path, reason }))
+    .sort((a, b) => a.path.localeCompare(b.path));
+
+  // Final guard: JSON escaping and per-item metadata are not part of the character estimates above,
+  // so measure the serialised payload and drop whole items (never partial code) until it fits.
+  const serialisedSize = () =>
+    JSON.stringify({
+      schema: "knowledge-mcp-context/v1",
+      projectId: catalog.projectId ?? posix.basename(realRoot),
+      task,
+      query: echoedQuery,
+      totalCatalogFiles: codeFiles.length,
+      sources: boundedDocs.map((d, i) => buildFormattedDoc(d, i, false)),
+      code: codeBlocks,
+      ...(related.length ? { related } : {}),
+      ...(outlines.length ? { outlines } : {}),
+      ...(evidenceAlerts.length ? { evidenceAlerts } : {}),
+      ...(allSkipped.length ? { skippedFilesCount: allSkipped.length } : {}),
+      ...(omitted.length ? { omitted } : {}),
+    }).length;
+  while (serialisedSize() > maxTotalBudgetChars) {
+    if (related.length > 0) {
+      related.pop();
+    } else if (codeBlocks.length > 0) {
+      const dropped = codeBlocks.pop()!;
+      if (!pinAttachments.has(dropped)) omitted.push(`${dropped.path}#${dropped.symbol}:complete_body_exceeds_budget`);
+      else if (dropped.symbol === "(file)") omitted.push(`${dropped.path}:pinned_code_exceeds_budget`);
+      else omitted.push(`${dropped.path}#${dropped.symbol}:pinned_symbol_exceeds_budget`);
+    } else if (outlines.length > 0) {
+      const dropped = outlines.pop()!;
+      omitted.push(`${dropped.path}#${dropped.symbol}:outline_exceeds_budget`);
+    } else if (boundedDocs.length > 1) {
+      const dropped = boundedDocs.pop()!;
+      omitted.push(`${dropped.path}:record_exceeds_budget`);
+    } else if (evidenceAlerts.length > 0) {
+      const dropped = evidenceAlerts.length;
+      evidenceAlerts.length = 0;
+      omitted.push(`evidence_alerts:${dropped}_exceed_budget`);
+    } else {
+      break; // only the (already truncated) entry record is left: the floor of a response
+    }
+    trimOmitted();
+  }
+
   const formattedSources = boundedDocs.map((d, i) => {
     const hash = sha256(d.text);
     const seen = dedup && sessionSeen?.docs.get(d.path) === hash;
     if (sessionSeen) sessionSeen.docs.set(d.path, hash);
-    return {
-      ref: `R${i}`,
-      path: d.path,
-      stale: d.stale,
-      ...(d.staleReasons.length ? { staleReasons: d.staleReasons } : {}),
-      ...(seen ? { alreadySentInSession: true } : { text: d.text }),
-    };
+    return buildFormattedDoc(d, i, seen);
   });
 
   const formattedCode = codeBlocks.map(b => {
-    const key = `${b.path}#${b.symbol}`;
+    const key = b.line !== undefined ? `${b.path}#${b.symbol}:${b.line}` : `${b.path}#${b.symbol}`;
     const hash = sha256(b.text);
     const seen = dedup && sessionSeen?.code.get(key) === hash;
     if (sessionSeen) sessionSeen.code.set(key, hash);
@@ -1051,27 +2370,29 @@ export async function buildProjectContext(
         ref: b.ref,
         path: b.path,
         symbol: b.symbol,
+        ...(b.parent ? { parent: b.parent } : {}),
         kind: b.kind,
         start: b.start,
         end: b.end,
+        ...(b.line !== undefined ? { line: b.line } : {}),
+        ...(b.stale ? { stale: true, pinStatus: b.pinStatus } : {}),
+        ...(b.pinnedBy ? { pinnedBy: b.pinnedBy } : {}),
+        ...(b.hashVerified !== undefined ? { hashVerified: b.hashVerified } : {}),
         alreadySentInSession: true,
       };
     }
     return b;
   });
 
-  const allSkipped: SkippedCatalogFile[] = [...skippedByPath.entries()]
-    .map(([path, reason]) => ({ path, reason }))
-    .sort((a, b) => a.path.localeCompare(b.path));
-
   const basePayload = {
     schema: "knowledge-mcp-context/v1",
     projectId: catalog.projectId ?? posix.basename(realRoot),
     task,
-    query,
+    query: echoedQuery,
     totalCatalogFiles: codeFiles.length,
     sources: formattedSources,
     code: formattedCode,
+    ...(related.length ? { related } : {}),
     ...(outlines.length ? { outlines } : {}),
     ...(evidenceAlerts.length ? { evidenceAlerts } : {}),
     ...(allSkipped.length ? { skippedFilesCount: allSkipped.length } : {}),

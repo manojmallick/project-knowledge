@@ -1,3 +1,4 @@
+import hashlib
 import io
 import json
 import os
@@ -249,6 +250,365 @@ class TestPythonToolsStage2(unittest.TestCase):
             report_big_md = check_drift(root)
             self.assertFalse(report_big_md["valid"])
             self.assertTrue(any(p["record"].endswith("D-oversized.md") for p in report_big_md["invalidPaths"]))
+
+
+def _materialise_conformance_case(doc, case, root):
+    """Write one tools/drift-conformance.json case into an empty directory."""
+    import base64
+
+    files = {
+        doc["codeFile"]["path"]: doc["codeFile"]["content"].encode("utf-8"),
+        "PROJECT.md": doc["defaultProject"].encode("utf-8"),
+        "knowledge-project.json": json.dumps(case.get("catalog", doc["defaultCatalog"])).encode("utf-8"),
+    }
+    for rel, content in case.get("files", {}).items():
+        files[rel] = content.encode("utf-8")
+    for rel, content in case.get("filesBase64", {}).items():
+        files[rel] = base64.b64decode(content)
+    for rel, raw in files.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(raw)
+
+
+class TestHardening(unittest.TestCase):
+    """Regression tests for the independent review of 50bea9e (fail-open drift, sync wipes, verdict misread)."""
+
+    def test_drift_conformance_fixtures_python(self):
+        doc = json.loads((ROOT / "tools/drift-conformance.json").read_text(encoding="utf-8"))
+        self.assertGreaterEqual(len(doc["cases"]), 70)
+        for case in doc["cases"]:
+            with self.subTest(case=case["name"]), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                _materialise_conformance_case(doc, case, root)
+                self.assertEqual(check_drift(root)["valid"], case.get("expectValidPython", case["expectValid"]), case["name"])
+
+    def test_drift_missing_root_is_an_error_not_a_clean_project(self):
+        script = str(ROOT / "tools/check_record_drift.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            res = subprocess.run([sys.executable, script, "--root", str(Path(tmp) / "nope"), "--strict"], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 2)
+            self.assertIn('"valid": false', res.stderr)
+            # even without --strict a wrong root must not exit 0
+            res = subprocess.run([sys.executable, script, "--root", str(Path(tmp) / "nope")], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 2)
+
+    def test_refresh_keeps_extra_fields_and_crlf_and_is_idempotent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "src").mkdir()
+            (root / "docs").mkdir()
+            (root / "src/a.py").write_text("print(1)\n", encoding="utf-8")
+            rec = root / "docs/R.md"
+            rec.write_bytes(
+                b'---\r\ntitle: "x"\r\ncode_refs:\r\n  - path: src/a.py\r\n    verified_hash: deadbeef0000\r\n'
+                b'    symbol: main\r\n    note: "keep me"\r\nstatus: "proposed"\r\n---\r\n# D\r\nbody\r\n'
+            )
+            res = refresh_file(root, "docs/R.md")
+            self.assertTrue(res["refreshed"])
+            raw = rec.read_bytes()
+            self.assertNotIn(b"\n", raw.replace(b"\r\n", b""), "CRLF record must stay CRLF throughout")
+            self.assertIn(b'"symbol": "main"', raw)
+            self.assertIn(b'"note": "keep me"', raw)
+            self.assertIn(b'status: "proposed"', raw)
+            before = rec.read_bytes()
+            again = refresh_file(root, "docs/R.md")
+            self.assertFalse(again["refreshed"])
+            self.assertEqual(rec.read_bytes(), before)
+            self.assertFalse((root / "docs/R.md.refresh-tmp").exists())
+
+    def test_sync_catalog_never_empties_or_writes_on_bad_config(self):
+        from sync_catalog import CatalogError
+
+        def make(catalog):
+            tmp = tempfile.TemporaryDirectory()
+            root = Path(tmp.name)
+            (root / "src/.hidden").mkdir(parents=True)
+            (root / "src/main.py").write_text("x = 1\n", encoding="utf-8")
+            (root / "src/.hidden/h.py").write_text("x = 1\n", encoding="utf-8")
+            (root / "knowledge-project.json").write_text(json.dumps(catalog), encoding="utf-8")
+            return tmp, root
+
+        bad_configs = [
+            {"sourceRoots": ["scr"], "codeFiles": ["src/main.py"]},        # misspelled root
+            {"codeFiles": ["src/main.py"]},                                # no sourceRoots
+            {"sourceRoots": "src", "codeFiles": ["src/main.py"]},          # string, not list
+            {"sourceRoots": [], "codeFiles": ["src/main.py"]},             # empty list
+            {"sourceRoots": ["src/.hidden"], "codeFiles": ["src/main.py"]},  # hidden root
+            {"sourceRoots": ["../"], "codeFiles": ["src/main.py"]},        # escapes the project
+            {"sourceRoots": ["/etc"], "codeFiles": ["src/main.py"]},       # absolute
+            {"sourceRoots": ["src"], "codeFiles": None},                   # wrong type
+        ]
+        for catalog in bad_configs:
+            with self.subTest(catalog=catalog):
+                tmp, root = make(catalog)
+                with tmp:
+                    before = (root / "knowledge-project.json").read_bytes()
+                    with self.assertRaises(CatalogError), redirect_stdout(io.StringIO()):
+                        sync_catalog(root)
+                    self.assertEqual((root / "knowledge-project.json").read_bytes(), before)
+
+        # a list is never emptied silently, and --max-files below 1 is rejected
+        tmp, root = make({"sourceRoots": ["src"], "codeFiles": ["src/main.py"]})
+        with tmp:
+            (root / "src/main.py").unlink()
+            before = (root / "knowledge-project.json").read_bytes()
+            with self.assertRaises(CatalogError), redirect_stdout(io.StringIO()):
+                sync_catalog(root)
+            self.assertEqual((root / "knowledge-project.json").read_bytes(), before)
+            for bad_max in (0, -1):
+                with self.assertRaises(CatalogError):
+                    sync_catalog(root, max_files=bad_max)
+            with redirect_stdout(io.StringIO()):
+                sync_catalog(root, allow_empty=True)
+            self.assertEqual(json.loads((root / "knowledge-project.json").read_text())["codeFiles"], [])
+
+    def test_sync_catalog_check_mode_and_cwd_default(self):
+        script = str(ROOT / "tools/sync_catalog.py")
+        repo_catalog = ROOT / "knowledge-project.json"
+        repo_before = repo_catalog.read_bytes()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "src").mkdir()
+            (root / "src/main.py").write_text("x = 1\n", encoding="utf-8")
+            cat = root / "knowledge-project.json"
+            cat.write_text(json.dumps({"sourceRoots": ["src"], "codeFiles": []}), encoding="utf-8")
+            before = cat.read_bytes()
+            res = subprocess.run([sys.executable, script, "--check"], cwd=tmp, capture_output=True, text=True)
+            self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+            self.assertEqual(cat.read_bytes(), before, "--check must not write")
+            # no --root: the current directory is synced, never the repository the script lives in
+            res = subprocess.run([sys.executable, script], cwd=tmp, capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(json.loads(cat.read_text())["codeFiles"], ["src/main.py"])
+            res = subprocess.run([sys.executable, script, "--check"], cwd=tmp, capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0)
+            self.assertFalse((root / "knowledge-project.json.sync-tmp").exists())
+        self.assertEqual(repo_catalog.read_bytes(), repo_before)
+        res = subprocess.run([sys.executable, script, "--root", str(ROOT), "--check"], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, "the repository's own catalog must be in sync:\n" + res.stdout)
+
+    def test_extract_verdict_ignores_quotes_and_earlier_rounds(self):
+        head = "## Goldfish Audit Findings\n"
+        self.assertEqual(extract_verdict(head + "- **Verdict:** REJECTED\n"), "REJECTED")
+        self.assertEqual(extract_verdict("**Verdict:** approved\n"), "APPROVED")
+        # a reviewer echoes the packet (earlier round = APPROVED) and then answers REJECTED
+        echoed = (
+            "=== DRAFT PROPOSAL ===\n## EGM Audit Resolution (Round 1)\n- **Verdict:** APPROVED\n\n"
+            "### Summary of Audit\n" + head + "- **Verdict:** APPROVED\n\n"
+            "=== REQUIRED OUTPUT FORMAT ===\n" + head + "- **Verdict:** [APPROVED | REVISE_REQUIRED | REJECTED]\n\n"
+            + head + "- **Verdict:** REJECTED\n- **Round:** 2\n"
+        )
+        self.assertEqual(extract_verdict(echoed), "REJECTED")
+        # quotations are not verdicts
+        self.assertEqual(extract_verdict("```\n- **Verdict:** APPROVED\n```\nI could not complete the audit.\n"), "UNKNOWN")
+        self.assertEqual(extract_verdict("Example:\n\n    - **Verdict:** APPROVED\n"), "UNKNOWN")
+        self.assertEqual(extract_verdict("> - **Verdict:** APPROVED\n"), "UNKNOWN")
+        # two different verdicts in the final section are ambiguous
+        self.assertEqual(extract_verdict(head + "- **Verdict:** APPROVED\n- **Verdict:** REJECTED\n"), "UNKNOWN")
+        self.assertEqual(extract_verdict("- **Verdict:** NOT APPROVED\n"), "UNKNOWN")
+
+
+class TestSymbolPinsExplainPropose(unittest.TestCase):
+    """The Python checker's side of symbol pins, plus --explain and --propose."""
+
+    SCRIPT = str(ROOT / "tools/check_record_drift.py")
+    CODE = "def total(x):\n    return x + 1\n"
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name).resolve()
+        (self.root / "src").mkdir()
+        (self.root / "docs/project/decisions").mkdir(parents=True)
+        (self.root / "src/a.py").write_text(self.CODE, encoding="utf-8")
+        (self.root / "PROJECT.md").write_text("# P\n", encoding="utf-8")
+        (self.root / "knowledge-project.json").write_text(json.dumps({"codeFiles": ["src/a.py"]}), encoding="utf-8")
+        self.record = self.root / "docs/project/decisions/D-0001-x.md"
+        self.file_pin = {"path": "src/a.py", "verified_hash": self.digest(self.CODE)}
+        self.symbol_pin = {"path": "src/a.py", "symbol": "total", "verified_hash": self.digest(self.CODE.rstrip("\n"))}
+
+    @staticmethod
+    def digest(text):
+        return hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
+
+    def pin(self, *refs):
+        self.record.write_text(f"---\ncode_refs: {json.dumps(list(refs))}\n---\n# D\n", encoding="utf-8")
+
+    def run_cli(self, *args):
+        return subprocess.run([sys.executable, self.SCRIPT, "--root", str(self.root), *args], capture_output=True, text=True)
+
+    def test_symbol_pin_fails_closed_by_default(self):
+        self.pin(self.symbol_pin)
+        report = check_drift(self.root)
+        self.assertFalse(report["valid"])
+        self.assertNotIn("deferred", report)
+        self.assertIn("pk-mcp drift", report["invalidPaths"][0]["reason"])
+        self.assertEqual(self.run_cli("--strict").returncode, 1)
+
+    def test_deferred_symbol_pin_is_listed_and_never_counted_as_checked(self):
+        wrong = dict(self.symbol_pin, verified_hash="000000000000")
+        for ref in (self.symbol_pin, wrong):  # Python cannot tell these apart, and must not claim to
+            self.pin(self.file_pin, ref)
+            report = check_drift(self.root, explain=True, defer_symbol_pins=True)
+            self.assertTrue(report["valid"])
+            self.assertEqual(report["checked"], 1, "only the whole-file pin was verified")
+            self.assertEqual([(d["path"], d["symbol"]) for d in report["deferred"]], [("src/a.py", "total")])
+            self.assertEqual([e["status"] for e in report["explanations"]], ["verified", "deferred"])
+            self.assertIsNone(report["explanations"][1]["actual_hash"])
+
+    def test_defer_still_fails_everything_python_can_check(self):
+        broken = {
+            "stale whole-file pin": [dict(self.file_pin, verified_hash="000000000000"), self.symbol_pin],
+            "short symbol hash": [dict(self.symbol_pin, verified_hash="abc")],
+            "no symbol hash": [{"path": "src/a.py", "symbol": "total"}],
+            "empty symbol": [dict(self.symbol_pin, symbol=" ")],
+            "missing file": [dict(self.symbol_pin, path="src/gone.py")],
+            "path escape": [dict(self.symbol_pin, path="../a.py")],
+        }
+        for name, refs in broken.items():
+            with self.subTest(name):
+                self.pin(*refs)
+                self.assertFalse(check_drift(self.root, defer_symbol_pins=True)["valid"])
+
+    def test_defer_command_line(self):
+        self.pin(self.symbol_pin)
+        res = self.run_cli("--strict", "--defer-symbol-pins")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(len(json.loads(res.stdout)["deferred"]), 1)
+        self.assertIn("NOT verified", res.stderr)
+        self.assertIn("pk-mcp drift", res.stderr)
+        before = self.record.read_bytes()
+        refused = self.run_cli("--defer-symbol-pins", "--refresh", "docs/project/decisions/D-0001-x.md")
+        self.assertEqual(refused.returncode, 1)
+        self.assertEqual(self.record.read_bytes(), before)
+
+    def test_defer_changes_no_whole_file_verdict_and_whole_file_cases_have_one_verdict(self):
+        doc = json.loads((ROOT / "tools/drift-conformance.json").read_text(encoding="utf-8"))
+        whole_file = 0
+        for case in doc["cases"]:
+            records = [text for rel, text in case.get("files", {}).items() if rel.lower().endswith(".md")]
+            if any("symbol" in text for text in records):
+                continue
+            whole_file += 1
+            with self.subTest(case=case["name"]), tempfile.TemporaryDirectory() as tmp:
+                # One expectation for both checkers: no Python-specific override is allowed here.
+                self.assertNotIn("expectValidPython", case)
+                _materialise_conformance_case(doc, case, Path(tmp))
+                self.assertEqual(check_drift(Path(tmp), defer_symbol_pins=True)["valid"], case["expectValid"])
+        self.assertGreaterEqual(whole_file, 76)
+
+    def test_explain_reports_each_ref(self):
+        self.pin(self.file_pin, dict(self.file_pin, path="src/gone.py"), dict(self.file_pin, verified_hash="000000000000"))
+        report = json.loads(self.run_cli("--explain").stdout)
+        self.assertEqual([e["status"] for e in report["explanations"]], ["verified", "missing_file", "stale_hash"])
+        self.assertNotIn("explanations", json.loads(self.run_cli().stdout))
+
+    def test_propose_writes_a_proposal_and_leaves_records_alone(self):
+        self.pin(dict(self.file_pin, verified_hash="000000000000"))
+        before = self.record.read_bytes()
+        res = self.run_cli("--propose", "drift-proposals/proposal.json")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.record.read_bytes(), before)
+        proposal = json.loads((self.root / "drift-proposals/proposal.json").read_text(encoding="utf-8"))
+        self.assertEqual((proposal["schema"], proposal["applied"], proposal["requiresHumanReview"]),
+                         ("record-drift-proposal/v1", False, True))
+        change = proposal["staleRecords"][0]["changes"][0]
+        self.assertEqual((change["status"], change["proposedHash"]), ("stale_hash", self.file_pin["verified_hash"]))
+
+    def tree(self):
+        """Every file and symlink under the project, so "nothing was touched" can be asserted exactly."""
+        out = {}
+        for base, dirs, files in os.walk(self.root):
+            for name in sorted(dirs + files):
+                path = Path(base) / name
+                if path.is_symlink():
+                    out[str(path)] = "-> " + os.readlink(path)
+                elif path.is_file():
+                    out[str(path)] = path.read_bytes()
+        return out
+
+    def assert_refused(self, target, why):
+        before = self.tree()
+        res = self.run_cli("--propose", target)
+        self.assertEqual(res.returncode, 1, f"{why}: {target!r} must be refused: {res.stdout[:160]}")
+        self.assertEqual(self.tree(), before, f"{why}: {target!r} changed the project")
+
+    def stale(self, **files):
+        self.pin(dict(self.file_pin, verified_hash="000000000000"))
+        (self.root / "drift-proposals").mkdir(exist_ok=True)
+        for name, text in files.items():
+            (self.root / "drift-proposals" / name).write_text(text, encoding="utf-8")
+
+    def test_propose_writes_only_inside_the_proposal_directory(self):
+        self.stale()
+        for target in ("proposal.json", "src/new.json", "drift-proposals", "Drift-Proposals/p.json"):
+            with self.subTest(target):
+                self.assert_refused(target, "outside the proposal directory")
+        for target in ("drift-proposals/2026/p.json", str(self.root / "drift-proposals/absolute.json")):
+            self.assertEqual(self.run_cli("--propose", target).returncode, 0, target)
+
+    def test_propose_never_overwrites_a_source_file_or_record(self):
+        self.stale(**{"script.py": "keep = 1\n", "record.md": "# keep\n",
+                      "data.json": '{"schema":"something-else/v1"}\n', "broken.json": '{"schema":"record-drift-proposal/v1"'})
+        for target in ("src/a.py", "docs/project/decisions/D-0001-x.md", "drift-proposals/script.py",
+                       "drift-proposals/record.md", "drift-proposals/data.json", "drift-proposals/broken.json"):
+            with self.subTest(target):
+                self.assert_refused(target, "existing file")
+
+    def test_propose_refuses_path_traversal(self):
+        self.stale()
+        outside = Path(str(self.root) + "-escape.json")
+        self.addCleanup(lambda: outside.unlink() if outside.exists() else None)
+        for target in ("drift-proposals/../PROJECT.md", "drift-proposals/../src/a.py", "drift-proposals/../new.json",
+                       f"drift-proposals/../../{outside.name}", f"../{outside.name}", str(outside)):
+            with self.subTest(target):
+                self.assert_refused(target, "path traversal")
+                self.assertFalse(outside.exists())
+
+    def test_propose_refuses_symlinks_at_every_level(self):
+        self.stale()
+        proposals = self.root / "drift-proposals"
+        (proposals / "to-record.json").symlink_to(self.root / "PROJECT.md")
+        (proposals / "to-src").symlink_to(self.root / "src")
+        (proposals / "dangling.json").symlink_to(proposals / "absent.json")
+        for target in ("drift-proposals/to-record.json", "drift-proposals/to-src/new.json", "drift-proposals/dangling.json"):
+            with self.subTest(target):
+                self.assert_refused(target, "symlink")
+        for child in proposals.iterdir():
+            child.unlink()
+        proposals.rmdir()
+        proposals.symlink_to(self.root / "docs/project")
+        self.assert_refused("drift-proposals/new.json", "the proposal directory is itself a symlink")
+
+    def test_propose_treats_a_case_variant_filename_as_the_file_it_really_is(self):
+        self.stale(**{"Notes.json": '{"keep":true}\n'})
+        case_insensitive = (self.root / "project.md").exists()
+        for target in ("project.md", "SRC/A.PY", "Docs/Project/decisions/d-0001-x.md"):
+            with self.subTest(target):
+                self.assert_refused(target, "case variant")
+        res = self.run_cli("--propose", "drift-proposals/notes.json")
+        self.assertEqual(res.returncode, 1 if case_insensitive else 0)
+        self.assertEqual((self.root / "drift-proposals/Notes.json").read_text(encoding="utf-8"), '{"keep":true}\n')
+
+    def test_propose_replaces_an_earlier_proposal(self):
+        self.stale()
+        for _ in range(2):
+            self.assertEqual(self.run_cli("--propose", "drift-proposals/p.json").returncode, 0)
+        self.assertEqual([p.name for p in (self.root / "drift-proposals").iterdir()], ["p.json"])
+
+    def test_propose_refuses_to_overwrite_records_catalog_and_git(self):
+        self.pin(dict(self.file_pin, verified_hash="000000000000"))
+        (self.root / ".git").mkdir()
+        (self.root / "link.json").symlink_to(self.root / "PROJECT.md")
+        protected = [self.root / "PROJECT.md", self.root / "knowledge-project.json", self.record]
+        before = [f.read_bytes() for f in protected]
+        for target in ("PROJECT.md", "project.md", "knowledge-project.json", "Knowledge-Project.json",
+                       "docs/project/decisions/D-0001-x.md", "Docs/Project/new.json", ".git/config", ".GIT/config", "link.json"):
+            with self.subTest(target):
+                res = self.run_cli("--propose", target)
+                self.assertEqual(res.returncode, 1, f"{target}: {res.stdout[:200]}")
+                self.assertEqual([f.read_bytes() for f in protected], before)
 
 
 if __name__ == "__main__":
