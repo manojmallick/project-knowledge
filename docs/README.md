@@ -27,4 +27,4 @@ Structured **Guide** and **Reference** documentation for **Project Knowledge (`0
 ## Examples
 - [Project Entry](../PROJECT.md) — Current baseline and repository map
 - [Quickstart Example](../examples/quickstart/README.md) — TypeScript + Python sample project
-- [Architecture](../docs/project/ARCHITECTURE.md) · [Decisions](../docs/project/DECISIONS.md) · [Roadmap](../docs/project/ROADMAP.md)
+- [Architecture](project/ARCHITECTURE.md) · [Decisions](project/DECISIONS.md) · [Roadmap](project/ROADMAP.md)
