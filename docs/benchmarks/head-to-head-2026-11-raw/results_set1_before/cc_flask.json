@@ -1,0 +1,77 @@
+[
+  {
+    "repo": "flask",
+    "id": "FLASK-APP",
+    "status": "full",
+    "outTok": 6214,
+    "ms": 48.9,
+    "indexMs": 98744.9,
+    "indexedFiles": 24,
+    "totalChunks": 171,
+    "matchedCount": 1,
+    "totalReq": 1,
+    "matchedSyms": [
+      "Flask"
+    ],
+    "missedSyms": [],
+    "matchedPaths": [],
+    "missedPaths": []
+  },
+  {
+    "repo": "flask",
+    "id": "FLASK-BLUEPRINT",
+    "status": "full",
+    "outTok": 5864,
+    "ms": 47.4,
+    "indexMs": 98744.9,
+    "indexedFiles": 24,
+    "totalChunks": 171,
+    "matchedCount": 2,
+    "totalReq": 2,
+    "matchedSyms": [
+      "Blueprint",
+      "BlueprintSetupState"
+    ],
+    "missedSyms": [],
+    "matchedPaths": [],
+    "missedPaths": []
+  },
+  {
+    "repo": "flask",
+    "id": "FLASK-JSON",
+    "status": "full",
+    "outTok": 5977,
+    "ms": 48,
+    "indexMs": 98744.9,
+    "indexedFiles": 24,
+    "totalChunks": 171,
+    "matchedCount": 1,
+    "totalReq": 1,
+    "matchedSyms": [
+      "jsonify"
+    ],
+    "missedSyms": [],
+    "matchedPaths": [],
+    "missedPaths": []
+  },
+  {
+    "repo": "flask",
+    "id": "FLASK-CTX",
+    "status": "partial",
+    "outTok": 5850,
+    "ms": 60.1,
+    "indexMs": 98744.9,
+    "indexedFiles": 24,
+    "totalChunks": 171,
+    "matchedCount": 1,
+    "totalReq": 2,
+    "matchedSyms": [
+      "AppContext"
+    ],
+    "missedSyms": [
+      "RequestContext"
+    ],
+    "matchedPaths": [],
+    "missedPaths": []
+  }
+]

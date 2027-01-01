@@ -1,0 +1,79 @@
+[
+  {
+    "repo": "hono",
+    "id": "HONO-ROUTER",
+    "status": "partial",
+    "outTok": 5816,
+    "ms": 85.9,
+    "indexMs": 186705,
+    "indexedFiles": 190,
+    "totalChunks": 474,
+    "matchedCount": 1,
+    "totalReq": 3,
+    "matchedSyms": [
+      "SmartRouter"
+    ],
+    "missedSyms": [
+      "RegExpRouter",
+      "TrieRouter"
+    ],
+    "matchedPaths": [],
+    "missedPaths": []
+  },
+  {
+    "repo": "hono",
+    "id": "HONO-CONTEXT",
+    "status": "partial",
+    "outTok": 4401,
+    "ms": 57.1,
+    "indexMs": 186705,
+    "indexedFiles": 190,
+    "totalChunks": 474,
+    "matchedCount": 1,
+    "totalReq": 2,
+    "matchedSyms": [
+      "Context"
+    ],
+    "missedSyms": [
+      "HonoRequest"
+    ],
+    "matchedPaths": [],
+    "missedPaths": []
+  },
+  {
+    "repo": "hono",
+    "id": "HONO-JSX",
+    "status": "full",
+    "outTok": 4427,
+    "ms": 49,
+    "indexMs": 186705,
+    "indexedFiles": 190,
+    "totalChunks": 474,
+    "matchedCount": 1,
+    "totalReq": 1,
+    "matchedSyms": [],
+    "missedSyms": [],
+    "matchedPaths": [
+      "src/jsx/"
+    ],
+    "missedPaths": []
+  },
+  {
+    "repo": "hono",
+    "id": "HONO-JWT",
+    "status": "full",
+    "outTok": 4744,
+    "ms": 47.5,
+    "indexMs": 186705,
+    "indexedFiles": 190,
+    "totalChunks": 474,
+    "matchedCount": 1,
+    "totalReq": 1,
+    "matchedSyms": [],
+    "missedSyms": [],
+    "matchedPaths": [
+      "jwt"
+    ],
+    "missedPaths": []
+  }
+]

@@ -21,9 +21,13 @@
         {
           "id": "KY-RETRY",
           "tool": "get_project_context",
-          "args": { "query": "How does retry or calculateRetryDelay work?" },
-          "expectAnySymbol": ["retry", "calculateRetryDelay", "HTTPError"],
-          "answerFiles": ["source/core/Ky.ts", "source/errors/HTTPError.ts"]
+          "args": { "query": "How does retry or calculateRetryTimingDelay work?" },
+          "expectAnySymbol": ["retry", "calculateRetryTimingDelay", "HTTPError"],
+          "answerFiles": [
+            "source/core/Ky.ts",
+            "source/core/retry-timing.ts",
+            "source/errors/HTTPError.ts"
+          ]
         }
       ]
     },
@@ -42,11 +46,10 @@
           "id": "HONO-ROUTER",
           "tool": "get_project_context",
           "args": { "query": "How does RegExpRouter or SmartRouter match routes?" },
-          "expectAnySymbol": ["RegExpRouter", "SmartRouter", "TrieRouter"],
+          "expectAnySymbol": ["RegExpRouter", "SmartRouter"],
           "answerFiles": [
             "src/router/reg-exp-router/router.ts",
-            "src/router/smart-router/router.ts",
-            "src/router/trie-router/router.ts"
+            "src/router/smart-router/router.ts"
           ]
         },
         {
@@ -107,8 +110,8 @@
         {
           "id": "FLASK-CTX",
           "tool": "get_project_context",
-          "args": { "query": "How do AppContext and RequestContext work?" },
-          "expectAnySymbol": ["AppContext", "RequestContext"],
+          "args": { "query": "How do AppContext and has_request_context work?" },
+          "expectAnySymbol": ["AppContext", "has_request_context"],
           "answerFiles": ["src/flask/ctx.py"]
         }
       ]

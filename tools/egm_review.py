@@ -201,14 +201,51 @@ def build_review_packet(
     )
 
 
+VERDICT_LINE_RE = re.compile(
+    r"^(?:-\s*)?\*\*Verdict:\*\*\s*(?:\*\*)?(APPROVED|REVISE_REQUIRED|REJECTED)(?:\*\*)?\s*$",
+    re.IGNORECASE,
+)
+FINDINGS_HEADING_RE = re.compile(r"^#{1,6}\s+Goldfish Audit Findings\s*$", re.IGNORECASE)
+
+
 def extract_verdict(findings_text: str) -> str:
-    m = re.search(
-        r"(?im)^\s*(?:-\s*)?\*\*Verdict:\*\*\s*(?:\*\*)?(APPROVED|REVISE_REQUIRED|REJECTED)(?:\*\*)?\s*$",
-        findings_text,
-    )
-    if m:
-        return m.group(1).upper()
-    return "UNKNOWN"
+    """Return the reviewer's verdict, or UNKNOWN when it is absent or ambiguous.
+
+    A reviewer may echo the packet (which can contain earlier rounds' verdicts) before answering,
+    so only the last "Goldfish Audit Findings" section counts. Lines inside code fences, block
+    quotes or indented code are quotations, not verdicts. Conflicting verdicts give UNKNOWN.
+    """
+    lines = findings_text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    fence = None
+    live = []  # (line, is_quoted)
+    for line in lines:
+        m = re.match(r"^\s*(```|~~~)", line)
+        if m:
+            if fence is None:
+                fence = m.group(1)
+            elif fence == m.group(1):
+                fence = None
+            live.append((line, True))
+            continue
+        quoted = fence is not None or line.startswith(("    ", "\t")) or line.lstrip().startswith(">")
+        live.append((line, quoted))
+
+    last_heading = None
+    for idx, (line, quoted) in enumerate(live):
+        if not quoted and FINDINGS_HEADING_RE.match(line.strip()):
+            last_heading = idx
+    section = live[last_heading + 1 :] if last_heading is not None else live
+
+    verdicts = []
+    for line, quoted in section:
+        if quoted:
+            continue
+        m = VERDICT_LINE_RE.match(line.strip())
+        if m:
+            verdicts.append(m.group(1).upper())
+    if not verdicts or len(set(verdicts)) > 1:
+        return "UNKNOWN"
+    return verdicts[0]
 
 
 def resolve_findings_into_spec(
@@ -248,7 +285,8 @@ def resolve_findings_into_spec(
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--spec", type=Path, required=True, help="Path to draft spec or decision markdown file")
+    parser.add_argument("spec_positional", nargs="?", type=Path, metavar="SPEC", help="Path to draft spec or decision markdown file")
+    parser.add_argument("--spec", type=Path, help="Same as the positional SPEC argument")
     parser.add_argument("--root", type=Path, default=Path.cwd(), help="Project root directory")
     parser.add_argument("--query", type=str, help="Custom query for context prefetch")
     parser.add_argument("--round", type=int, default=1, help="Review round number (default 1)")
@@ -259,8 +297,10 @@ def main():
     parser.add_argument("--resolve", type=Path, help="Resolve findings file directly into the spec document")
     args = parser.parse_args()
 
+    if (args.spec is None) == (args.spec_positional is None):
+        parser.error("give the spec file exactly once, as SPEC or --spec")
     root = args.root.resolve()
-    spec = args.spec.resolve()
+    spec = (args.spec or args.spec_positional).resolve()
 
     if not spec.is_file():
         print(f"Error: Spec file {spec} not found", file=sys.stderr)

@@ -1,0 +1,384 @@
+[
+  {
+    "repo": "ky",
+    "id": "CALL-KY-NONARRAY",
+    "kind": "caller",
+    "status": "fail",
+    "outTok": 1626,
+    "ms": 50.4,
+    "matchedCount": 0,
+    "totalReq": 5,
+    "gotPaths": [
+      "source/core/Ky.ts",
+      "source/utils/is.ts",
+      "source/utils/merge.ts"
+    ],
+    "missedSyms": [
+      "normalizeRetryOptions",
+      "validateAndMerge",
+      "mergeHooks",
+      "deepMergeInternal",
+      "applySearchParameters"
+    ],
+    "missedPaths": []
+  },
+  {
+    "repo": "ky",
+    "id": "PARA-KY-DELAY",
+    "kind": "paraphrase",
+    "status": "fail",
+    "outTok": 1833,
+    "ms": 203.2,
+    "matchedCount": 0,
+    "totalReq": 1,
+    "gotPaths": [
+      "source/core/Ky.ts",
+      "source/utils/body.ts",
+      "source/utils/timeout.ts"
+    ],
+    "missedSyms": [
+      "delay"
+    ],
+    "missedPaths": []
+  },
+  {
+    "repo": "hono",
+    "id": "CALL-HONO-OPTPARAM",
+    "kind": "caller",
+    "status": "full",
+    "outTok": 1322,
+    "ms": 100.5,
+    "matchedCount": 3,
+    "totalReq": 3,
+    "gotPaths": [
+      "src/router/linear-router/router.ts",
+      "src/router/reg-exp-router/router.ts",
+      "src/router/trie-router/router.ts"
+    ],
+    "missedSyms": [],
+    "missedPaths": []
+  },
+  {
+    "repo": "hono",
+    "id": "CALL-HONO-B64URL",
+    "kind": "caller",
+    "status": "full",
+    "outTok": 896,
+    "ms": 95.7,
+    "matchedCount": 2,
+    "totalReq": 2,
+    "gotPaths": [
+      "src/utils/encode.ts",
+      "src/utils/jwt/jwt.ts"
+    ],
+    "missedSyms": [],
+    "missedPaths": []
+  },
+  {
+    "repo": "hono",
+    "id": "PARA-HONO-B64URL",
+    "kind": "paraphrase",
+    "status": "fail",
+    "outTok": 1635,
+    "ms": 976,
+    "matchedCount": 0,
+    "totalReq": 1,
+    "gotPaths": [
+      "src/client/types.ts",
+      "src/adapter/aws-lambda/handler.ts",
+      "src/middleware/jwk/jwk.ts"
+    ],
+    "missedSyms": [
+      "encodeBase64Url"
+    ],
+    "missedPaths": []
+  },
+  {
+    "repo": "hono",
+    "id": "PARA-HONO-ETAG",
+    "kind": "paraphrase",
+    "status": "fail",
+    "outTok": 1387,
+    "ms": 814.9,
+    "matchedCount": 0,
+    "totalReq": 2,
+    "gotPaths": [
+      "src/adapter/aws-lambda/conninfo.ts",
+      "src/helper/proxy/index.ts",
+      "src/helper/cookie/index.ts"
+    ],
+    "missedSyms": [
+      "stripWeak",
+      "etagMatches"
+    ],
+    "missedPaths": []
+  },
+  {
+    "repo": "flask",
+    "id": "CALL-FLASK-SPLITBP",
+    "kind": "caller",
+    "status": "fail",
+    "outTok": 1595,
+    "ms": 45.2,
+    "matchedCount": 0,
+    "totalReq": 2,
+    "gotPaths": [
+      "src/flask/helpers.py",
+      "src/flask/sansio/app.py",
+      "src/flask/wrappers.py"
+    ],
+    "missedSyms": [
+      "blueprints",
+      "inject_url_defaults"
+    ],
+    "missedPaths": []
+  },
+  {
+    "repo": "flask",
+    "id": "CALL-FLASK-DEBUG",
+    "kind": "caller",
+    "status": "fail",
+    "outTok": 1547,
+    "ms": 30.6,
+    "matchedCount": 0,
+    "totalReq": 4,
+    "gotPaths": [
+      "src/flask/helpers.py",
+      "src/flask/app.py",
+      "src/flask/cli.py"
+    ],
+    "missedSyms": [
+      "run",
+      "make_config",
+      "load_app",
+      "run_command"
+    ],
+    "missedPaths": []
+  },
+  {
+    "repo": "flask",
+    "id": "PARA-FLASK-DEBUG",
+    "kind": "paraphrase",
+    "status": "fail",
+    "outTok": 1890,
+    "ms": 359.2,
+    "matchedCount": 0,
+    "totalReq": 1,
+    "gotPaths": [
+      "src/flask/cli.py",
+      "src/flask/app.py",
+      "src/flask/sessions.py"
+    ],
+    "missedSyms": [
+      "get_debug_flag"
+    ],
+    "missedPaths": []
+  },
+  {
+    "repo": "fastapi",
+    "id": "CALL-FASTAPI-OPID",
+    "kind": "caller",
+    "status": "fail",
+    "outTok": 1077,
+    "ms": 97,
+    "matchedCount": 0,
+    "totalReq": 1,
+    "gotPaths": [
+      "fastapi/utils.py",
+      "fastapi/openapi/utils.py"
+    ],
+    "missedSyms": [
+      "generate_operation_id"
+    ],
+    "missedPaths": []
+  },
+  {
+    "repo": "fastapi",
+    "id": "CALL-FASTAPI-STATUS",
+    "kind": "caller",
+    "status": "partial",
+    "outTok": 1445,
+    "ms": 86.5,
+    "matchedCount": 1,
+    "totalReq": 3,
+    "gotPaths": [
+      "fastapi/utils.py",
+      "fastapi/exception_handlers.py",
+      "fastapi/openapi/utils.py"
+    ],
+    "missedSyms": [
+      "get_openapi_path",
+      "_populate_api_route_state"
+    ],
+    "missedPaths": []
+  },
+  {
+    "repo": "fastapi",
+    "id": "PARA-FASTAPI-AUTH",
+    "kind": "paraphrase",
+    "status": "fail",
+    "outTok": 1707,
+    "ms": 863.6,
+    "matchedCount": 0,
+    "totalReq": 1,
+    "gotPaths": [
+      "fastapi/applications.py",
+      "fastapi/routing.py",
+      "fastapi/openapi/models.py"
+    ],
+    "missedSyms": [
+      "get_authorization_scheme_param"
+    ],
+    "missedPaths": []
+  },
+  {
+    "repo": "fastapi",
+    "id": "PARA-FASTAPI-DEC",
+    "kind": "paraphrase",
+    "status": "fail",
+    "outTok": 1952,
+    "ms": 905.9,
+    "matchedCount": 0,
+    "totalReq": 1,
+    "gotPaths": [
+      "fastapi/applications.py",
+      "fastapi/routing.py",
+      "fastapi/param_functions.py"
+    ],
+    "missedSyms": [
+      "decimal_encoder"
+    ],
+    "missedPaths": []
+  },
+  {
+    "repo": "gin",
+    "id": "CALL-GIN-FILTERFLAGS",
+    "kind": "caller",
+    "status": "full",
+    "outTok": 860,
+    "ms": 31.4,
+    "matchedCount": 1,
+    "totalReq": 1,
+    "gotPaths": [
+      "utils.go",
+      "context.go"
+    ],
+    "missedSyms": [],
+    "missedPaths": []
+  },
+  {
+    "repo": "gin",
+    "id": "PARA-GIN-MIME",
+    "kind": "paraphrase",
+    "status": "fail",
+    "outTok": 1751,
+    "ms": 265.2,
+    "matchedCount": 0,
+    "totalReq": 1,
+    "gotPaths": [
+      "context.go",
+      "gin.go",
+      "binding/form_mapping.go"
+    ],
+    "missedSyms": [
+      "filterFlags"
+    ],
+    "missedPaths": []
+  },
+  {
+    "repo": "ripgrep",
+    "id": "CALL-RG-HIDDENENTRY",
+    "kind": "caller",
+    "status": "fail",
+    "outTok": 970,
+    "ms": 233.6,
+    "matchedCount": 0,
+    "totalReq": 1,
+    "gotPaths": [
+      "crates/ignore/src/pathutil.rs",
+      "crates/ignore/src/dir.rs"
+    ],
+    "missedSyms": [
+      "matched_dir_entry"
+    ],
+    "missedPaths": []
+  },
+  {
+    "repo": "ripgrep",
+    "id": "PARA-RG-CAPTURE",
+    "kind": "paraphrase",
+    "status": "fail",
+    "outTok": 1667,
+    "ms": 1887.8,
+    "matchedCount": 0,
+    "totalReq": 1,
+    "gotPaths": [
+      "crates/core/flags/defs.rs",
+      "crates/core/flags/hiargs.rs",
+      "crates/matcher/src/lib.rs"
+    ],
+    "missedSyms": [
+      "interpolate"
+    ],
+    "missedPaths": []
+  },
+  {
+    "repo": "ripgrep",
+    "id": "PARA-RG-DOTFILE",
+    "kind": "paraphrase",
+    "status": "fail",
+    "outTok": 1703,
+    "ms": 1803.5,
+    "matchedCount": 0,
+    "totalReq": 1,
+    "gotPaths": [
+      "crates/core/flags/hiargs.rs",
+      "crates/core/flags/defs.rs",
+      "crates/ignore/src/incremental.rs"
+    ],
+    "missedSyms": [
+      "is_hidden_entry"
+    ],
+    "missedPaths": []
+  },
+  {
+    "repo": "tanstack-query",
+    "id": "CALL-TQ-MATCHQUERY",
+    "kind": "caller",
+    "status": "fail",
+    "outTok": 1273,
+    "ms": 251.6,
+    "matchedCount": 0,
+    "totalReq": 3,
+    "gotPaths": [
+      "packages/query-core/src/utils.ts",
+      "packages/query-core/src/index.ts",
+      "packages/query-core/src/queryCache.ts"
+    ],
+    "missedSyms": [
+      "find",
+      "findAll",
+      "persisterFn"
+    ],
+    "missedPaths": []
+  },
+  {
+    "repo": "tanstack-query",
+    "id": "PARA-TQ-HASHKEY",
+    "kind": "paraphrase",
+    "status": "fail",
+    "outTok": 1539,
+    "ms": 1906,
+    "matchedCount": 0,
+    "totalReq": 1,
+    "gotPaths": [
+      "packages/solid-query/src/useBaseQuery.ts",
+      "packages/angular-query/schematics/migrate-from-experimental/source.ts",
+      "packages/query-core/src/types.ts"
+    ],
+    "missedSyms": [
+      "hashKey"
+    ],
+    "missedPaths": []
+  }
+]

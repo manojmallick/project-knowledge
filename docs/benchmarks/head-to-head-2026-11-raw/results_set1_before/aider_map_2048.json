@@ -1,0 +1,421 @@
+[
+  {
+    "repo": "ky",
+    "id": "KY-CORE",
+    "status": "full",
+    "outTok": 1968,
+    "ms": 781.2,
+    "matchedCount": 2,
+    "totalReq": 2,
+    "matchedSyms": [
+      "Ky",
+      "create"
+    ],
+    "missedSyms": [],
+    "matchedPaths": [],
+    "missedPaths": [],
+    "mapChars": 7405
+  },
+  {
+    "repo": "ky",
+    "id": "KY-RETRY",
+    "status": "partial",
+    "outTok": 1750,
+    "ms": 28.7,
+    "matchedCount": 1,
+    "totalReq": 3,
+    "matchedSyms": [
+      "retry"
+    ],
+    "missedSyms": [
+      "calculateRetryDelay",
+      "HTTPError"
+    ],
+    "matchedPaths": [],
+    "missedPaths": [],
+    "mapChars": 6543
+  },
+  {
+    "repo": "hono",
+    "id": "HONO-ROUTER",
+    "status": "partial",
+    "outTok": 1847,
+    "ms": 347.5,
+    "matchedCount": 1,
+    "totalReq": 3,
+    "matchedSyms": [
+      "SmartRouter"
+    ],
+    "missedSyms": [
+      "RegExpRouter",
+      "TrieRouter"
+    ],
+    "matchedPaths": [],
+    "missedPaths": [],
+    "mapChars": 6882
+  },
+  {
+    "repo": "hono",
+    "id": "HONO-CONTEXT",
+    "status": "full",
+    "outTok": 1813,
+    "ms": 169.7,
+    "matchedCount": 2,
+    "totalReq": 2,
+    "matchedSyms": [
+      "Context",
+      "HonoRequest"
+    ],
+    "missedSyms": [],
+    "matchedPaths": [],
+    "missedPaths": [],
+    "mapChars": 6771
+  },
+  {
+    "repo": "hono",
+    "id": "HONO-JSX",
+    "status": "full",
+    "outTok": 1782,
+    "ms": 44.1,
+    "matchedCount": 1,
+    "totalReq": 1,
+    "matchedSyms": [],
+    "missedSyms": [],
+    "matchedPaths": [
+      "src/jsx/"
+    ],
+    "missedPaths": [],
+    "mapChars": 6640
+  },
+  {
+    "repo": "hono",
+    "id": "HONO-JWT",
+    "status": "full",
+    "outTok": 1921,
+    "ms": 73.8,
+    "matchedCount": 1,
+    "totalReq": 1,
+    "matchedSyms": [],
+    "missedSyms": [],
+    "matchedPaths": [
+      "jwt"
+    ],
+    "missedPaths": [],
+    "mapChars": 7196
+  },
+  {
+    "repo": "flask",
+    "id": "FLASK-APP",
+    "status": "full",
+    "outTok": 1834,
+    "ms": 254.4,
+    "matchedCount": 1,
+    "totalReq": 1,
+    "matchedSyms": [
+      "Flask"
+    ],
+    "missedSyms": [],
+    "matchedPaths": [],
+    "missedPaths": [],
+    "mapChars": 6926
+  },
+  {
+    "repo": "flask",
+    "id": "FLASK-BLUEPRINT",
+    "status": "full",
+    "outTok": 1627,
+    "ms": 22.0,
+    "matchedCount": 2,
+    "totalReq": 2,
+    "matchedSyms": [
+      "Blueprint",
+      "BlueprintSetupState"
+    ],
+    "missedSyms": [],
+    "matchedPaths": [],
+    "missedPaths": [],
+    "mapChars": 6142
+  },
+  {
+    "repo": "flask",
+    "id": "FLASK-JSON",
+    "status": "fail",
+    "outTok": 1834,
+    "ms": 23.0,
+    "matchedCount": 0,
+    "totalReq": 1,
+    "matchedSyms": [],
+    "missedSyms": [
+      "jsonify"
+    ],
+    "matchedPaths": [],
+    "missedPaths": [],
+    "mapChars": 6926
+  },
+  {
+    "repo": "flask",
+    "id": "FLASK-CTX",
+    "status": "partial",
+    "outTok": 1634,
+    "ms": 18.1,
+    "matchedCount": 1,
+    "totalReq": 2,
+    "matchedSyms": [
+      "AppContext"
+    ],
+    "missedSyms": [
+      "RequestContext"
+    ],
+    "matchedPaths": [],
+    "missedPaths": [],
+    "mapChars": 6163
+  },
+  {
+    "repo": "fastapi",
+    "id": "FASTAPI-APP",
+    "status": "full",
+    "outTok": 1745,
+    "ms": 374.5,
+    "matchedCount": 1,
+    "totalReq": 1,
+    "matchedSyms": [
+      "FastAPI"
+    ],
+    "missedSyms": [],
+    "matchedPaths": [],
+    "missedPaths": [],
+    "mapChars": 6556
+  },
+  {
+    "repo": "fastapi",
+    "id": "FASTAPI-ROUTER",
+    "status": "partial",
+    "outTok": 1731,
+    "ms": 50.2,
+    "matchedCount": 1,
+    "totalReq": 2,
+    "matchedSyms": [
+      "APIRouter"
+    ],
+    "missedSyms": [
+      "APIRoute"
+    ],
+    "matchedPaths": [],
+    "missedPaths": [],
+    "mapChars": 6504
+  },
+  {
+    "repo": "fastapi",
+    "id": "FASTAPI-DEPENDS",
+    "status": "partial",
+    "outTok": 1745,
+    "ms": 27.9,
+    "matchedCount": 1,
+    "totalReq": 2,
+    "matchedSyms": [
+      "Dependant"
+    ],
+    "missedSyms": [
+      "Depends"
+    ],
+    "matchedPaths": [],
+    "missedPaths": [],
+    "mapChars": 6556
+  },
+  {
+    "repo": "gin",
+    "id": "GIN-ENGINE",
+    "status": "partial",
+    "outTok": 1714,
+    "ms": 230.1,
+    "matchedCount": 3,
+    "totalReq": 4,
+    "matchedSyms": [
+      "Engine",
+      "ServeHTTP",
+      "New"
+    ],
+    "missedSyms": [
+      "Default"
+    ],
+    "matchedPaths": [],
+    "missedPaths": [],
+    "mapChars": 6344
+  },
+  {
+    "repo": "gin",
+    "id": "GIN-CONTEXT",
+    "status": "partial",
+    "outTok": 1898,
+    "ms": 52.1,
+    "matchedCount": 2,
+    "totalReq": 4,
+    "matchedSyms": [
+      "Context",
+      "JSON"
+    ],
+    "missedSyms": [
+      "Bind",
+      "ShouldBind"
+    ],
+    "matchedPaths": [],
+    "missedPaths": [],
+    "mapChars": 7056
+  },
+  {
+    "repo": "gin",
+    "id": "GIN-ROUTER",
+    "status": "partial",
+    "outTok": 1650,
+    "ms": 29.6,
+    "matchedCount": 2,
+    "totalReq": 3,
+    "matchedSyms": [
+      "RouterGroup",
+      "addRoute"
+    ],
+    "missedSyms": [
+      "Handle"
+    ],
+    "matchedPaths": [],
+    "missedPaths": [],
+    "mapChars": 6121
+  },
+  {
+    "repo": "gin",
+    "id": "GIN-RECOVERY",
+    "status": "partial",
+    "outTok": 2216,
+    "ms": 31.8,
+    "matchedCount": 1,
+    "totalReq": 2,
+    "matchedSyms": [
+      "RecoveryWithWriter"
+    ],
+    "missedSyms": [
+      "Recovery"
+    ],
+    "matchedPaths": [],
+    "missedPaths": [],
+    "mapChars": 8255
+  },
+  {
+    "repo": "ripgrep",
+    "id": "RG-SEARCHER",
+    "status": "full",
+    "outTok": 1874,
+    "ms": 736.4,
+    "matchedCount": 2,
+    "totalReq": 2,
+    "matchedSyms": [
+      "Searcher",
+      "SearcherBuilder"
+    ],
+    "missedSyms": [],
+    "matchedPaths": [],
+    "missedPaths": [],
+    "mapChars": 7052
+  },
+  {
+    "repo": "ripgrep",
+    "id": "RG-PRINTER",
+    "status": "fail",
+    "outTok": 2040,
+    "ms": 193.4,
+    "matchedCount": 0,
+    "totalReq": 3,
+    "matchedSyms": [],
+    "missedSyms": [
+      "Standard",
+      "JSON",
+      "Summary"
+    ],
+    "matchedPaths": [],
+    "missedPaths": [],
+    "mapChars": 7663
+  },
+  {
+    "repo": "ripgrep",
+    "id": "RG-REGEX",
+    "status": "full",
+    "outTok": 1908,
+    "ms": 361.4,
+    "matchedCount": 2,
+    "totalReq": 2,
+    "matchedSyms": [
+      "RegexMatcher",
+      "RegexMatcherBuilder"
+    ],
+    "missedSyms": [],
+    "matchedPaths": [],
+    "missedPaths": [],
+    "mapChars": 7172
+  },
+  {
+    "repo": "ripgrep",
+    "id": "RG-WALK",
+    "status": "fail",
+    "outTok": 1812,
+    "ms": 126.8,
+    "matchedCount": 0,
+    "totalReq": 2,
+    "matchedSyms": [],
+    "missedSyms": [
+      "WalkBuilder",
+      "WalkParallel"
+    ],
+    "matchedPaths": [],
+    "missedPaths": [],
+    "mapChars": 6814
+  },
+  {
+    "repo": "tanstack-query",
+    "id": "TQ-CLIENT",
+    "status": "full",
+    "outTok": 1997,
+    "ms": 419.4,
+    "matchedCount": 1,
+    "totalReq": 1,
+    "matchedSyms": [
+      "QueryClient"
+    ],
+    "missedSyms": [],
+    "matchedPaths": [],
+    "missedPaths": [],
+    "mapChars": 7514
+  },
+  {
+    "repo": "tanstack-query",
+    "id": "TQ-OBSERVER",
+    "status": "fail",
+    "outTok": 1962,
+    "ms": 285.8,
+    "matchedCount": 0,
+    "totalReq": 2,
+    "matchedSyms": [],
+    "missedSyms": [
+      "QueryObserver",
+      "useQuery"
+    ],
+    "matchedPaths": [],
+    "missedPaths": [],
+    "mapChars": 7386
+  },
+  {
+    "repo": "tanstack-query",
+    "id": "TQ-CACHE",
+    "status": "full",
+    "outTok": 1999,
+    "ms": 161.8,
+    "matchedCount": 2,
+    "totalReq": 2,
+    "matchedSyms": [
+      "QueryCache",
+      "MutationCache"
+    ],
+    "missedSyms": [],
+    "matchedPaths": [],
+    "missedPaths": [],
+    "mapChars": 7514
+  }
+]

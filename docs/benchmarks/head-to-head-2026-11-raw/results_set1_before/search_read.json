@@ -1,0 +1,425 @@
+[
+  {
+    "repo": "ky",
+    "id": "KY-CORE",
+    "status": "fail",
+    "outTok": 1978,
+    "ms": 138.7,
+    "matchedCount": 0,
+    "totalReq": 2,
+    "gotPaths": [
+      "source/types/options.ts",
+      "source/core/Ky.ts",
+      "source/types/hooks.ts"
+    ],
+    "missedSyms": [
+      "Ky",
+      "create"
+    ],
+    "missedPaths": []
+  },
+  {
+    "repo": "ky",
+    "id": "KY-RETRY",
+    "status": "fail",
+    "outTok": 1625,
+    "ms": 40.1,
+    "matchedCount": 0,
+    "totalReq": 3,
+    "gotPaths": [
+      "source/core/Ky.ts",
+      "source/types/retry.ts",
+      "source/types/hooks.ts"
+    ],
+    "missedSyms": [
+      "retry",
+      "calculateRetryDelay",
+      "HTTPError"
+    ],
+    "missedPaths": []
+  },
+  {
+    "repo": "hono",
+    "id": "HONO-ROUTER",
+    "status": "partial",
+    "outTok": 1338,
+    "ms": 306.3,
+    "matchedCount": 1,
+    "totalReq": 3,
+    "gotPaths": [
+      "src/router/smart-router/router.ts",
+      "src/hono-base.ts",
+      "src/router/reg-exp-router/prepared-router.ts"
+    ],
+    "missedSyms": [
+      "RegExpRouter",
+      "TrieRouter"
+    ],
+    "missedPaths": []
+  },
+  {
+    "repo": "hono",
+    "id": "HONO-CONTEXT",
+    "status": "partial",
+    "outTok": 996,
+    "ms": 172,
+    "matchedCount": 1,
+    "totalReq": 2,
+    "gotPaths": [
+      "src/context.ts",
+      "src/index.ts",
+      "src/types.ts"
+    ],
+    "missedSyms": [
+      "HonoRequest"
+    ],
+    "missedPaths": []
+  },
+  {
+    "repo": "hono",
+    "id": "HONO-JSX",
+    "status": "full",
+    "outTok": 876,
+    "ms": 233.5,
+    "matchedCount": 1,
+    "totalReq": 1,
+    "gotPaths": [
+      "src/middleware/jsx-renderer/index.ts",
+      "src/jsx/dom/jsx-runtime.ts",
+      "src/jsx/jsx-runtime.ts"
+    ],
+    "missedSyms": [],
+    "missedPaths": []
+  },
+  {
+    "repo": "hono",
+    "id": "HONO-JWT",
+    "status": "full",
+    "outTok": 793,
+    "ms": 211.5,
+    "matchedCount": 1,
+    "totalReq": 1,
+    "gotPaths": [
+      "src/middleware/jwt/jwt.ts",
+      "src/middleware/jwt/index.ts",
+      "src/utils/jwt/index.ts"
+    ],
+    "missedSyms": [],
+    "missedPaths": []
+  },
+  {
+    "repo": "flask",
+    "id": "FLASK-APP",
+    "status": "full",
+    "outTok": 1795,
+    "ms": 165.3,
+    "matchedCount": 1,
+    "totalReq": 1,
+    "gotPaths": [
+      "src/flask/app.py",
+      "src/flask/cli.py",
+      "src/flask/ctx.py"
+    ],
+    "missedSyms": [],
+    "missedPaths": []
+  },
+  {
+    "repo": "flask",
+    "id": "FLASK-BLUEPRINT",
+    "status": "full",
+    "outTok": 1835,
+    "ms": 89.6,
+    "matchedCount": 2,
+    "totalReq": 2,
+    "gotPaths": [
+      "src/flask/sansio/blueprints.py",
+      "src/flask/blueprints.py",
+      "src/flask/sansio/app.py"
+    ],
+    "missedSyms": [],
+    "missedPaths": []
+  },
+  {
+    "repo": "flask",
+    "id": "FLASK-JSON",
+    "status": "full",
+    "outTok": 1424,
+    "ms": 46.6,
+    "matchedCount": 1,
+    "totalReq": 1,
+    "gotPaths": [
+      "src/flask/json/__init__.py",
+      "src/flask/json/provider.py",
+      "src/flask/__init__.py"
+    ],
+    "missedSyms": [],
+    "missedPaths": []
+  },
+  {
+    "repo": "flask",
+    "id": "FLASK-CTX",
+    "status": "partial",
+    "outTok": 1788,
+    "ms": 63.7,
+    "matchedCount": 1,
+    "totalReq": 2,
+    "gotPaths": [
+      "src/flask/ctx.py",
+      "src/flask/templating.py",
+      "src/flask/app.py"
+    ],
+    "missedSyms": [
+      "RequestContext"
+    ],
+    "missedPaths": []
+  },
+  {
+    "repo": "fastapi",
+    "id": "FASTAPI-APP",
+    "status": "full",
+    "outTok": 1761,
+    "ms": 153,
+    "matchedCount": 1,
+    "totalReq": 1,
+    "gotPaths": [
+      "fastapi/applications.py",
+      "fastapi/dependencies/utils.py",
+      "fastapi/responses.py"
+    ],
+    "missedSyms": [],
+    "missedPaths": []
+  },
+  {
+    "repo": "fastapi",
+    "id": "FASTAPI-ROUTER",
+    "status": "fail",
+    "outTok": 1351,
+    "ms": 224,
+    "matchedCount": 0,
+    "totalReq": 2,
+    "gotPaths": [
+      "fastapi/routing.py",
+      "fastapi/__init__.py",
+      "fastapi/applications.py"
+    ],
+    "missedSyms": [
+      "APIRouter",
+      "APIRoute"
+    ],
+    "missedPaths": []
+  },
+  {
+    "repo": "fastapi",
+    "id": "FASTAPI-DEPENDS",
+    "status": "partial",
+    "outTok": 1587,
+    "ms": 112.5,
+    "matchedCount": 1,
+    "totalReq": 2,
+    "gotPaths": [
+      "fastapi/dependencies/utils.py",
+      "fastapi/routing.py",
+      "fastapi/dependencies/models.py"
+    ],
+    "missedSyms": [
+      "Depends"
+    ],
+    "missedPaths": []
+  },
+  {
+    "repo": "gin",
+    "id": "GIN-ENGINE",
+    "status": "partial",
+    "outTok": 1499,
+    "ms": 138.3,
+    "matchedCount": 2,
+    "totalReq": 4,
+    "gotPaths": [
+      "gin.go",
+      "ginS/gins.go",
+      "context.go"
+    ],
+    "missedSyms": [
+      "Engine",
+      "ServeHTTP"
+    ],
+    "missedPaths": []
+  },
+  {
+    "repo": "gin",
+    "id": "GIN-CONTEXT",
+    "status": "partial",
+    "outTok": 1522,
+    "ms": 70.1,
+    "matchedCount": 2,
+    "totalReq": 4,
+    "gotPaths": [
+      "context.go",
+      "errors.go",
+      "gin.go"
+    ],
+    "missedSyms": [
+      "Context",
+      "ShouldBind"
+    ],
+    "missedPaths": []
+  },
+  {
+    "repo": "gin",
+    "id": "GIN-ROUTER",
+    "status": "partial",
+    "outTok": 1769,
+    "ms": 65.9,
+    "matchedCount": 2,
+    "totalReq": 3,
+    "gotPaths": [
+      "routergroup.go",
+      "gin.go",
+      "ginS/gins.go"
+    ],
+    "missedSyms": [
+      "RouterGroup"
+    ],
+    "missedPaths": []
+  },
+  {
+    "repo": "gin",
+    "id": "GIN-RECOVERY",
+    "status": "full",
+    "outTok": 613,
+    "ms": 28.9,
+    "matchedCount": 2,
+    "totalReq": 2,
+    "gotPaths": [
+      "recovery.go"
+    ],
+    "missedSyms": [],
+    "missedPaths": []
+  },
+  {
+    "repo": "ripgrep",
+    "id": "RG-SEARCHER",
+    "status": "partial",
+    "outTok": 1896,
+    "ms": 337.8,
+    "matchedCount": 1,
+    "totalReq": 2,
+    "gotPaths": [
+      "crates/searcher/src/searcher/mod.rs",
+      "crates/searcher/src/lib.rs",
+      "crates/core/flags/hiargs.rs"
+    ],
+    "missedSyms": [
+      "Searcher"
+    ],
+    "missedPaths": []
+  },
+  {
+    "repo": "ripgrep",
+    "id": "RG-PRINTER",
+    "status": "fail",
+    "outTok": 1766,
+    "ms": 483.6,
+    "matchedCount": 0,
+    "totalReq": 3,
+    "gotPaths": [
+      "crates/printer/src/json.rs",
+      "crates/printer/src/standard.rs",
+      "crates/core/flags/defs.rs"
+    ],
+    "missedSyms": [
+      "Standard",
+      "JSON",
+      "Summary"
+    ],
+    "missedPaths": []
+  },
+  {
+    "repo": "ripgrep",
+    "id": "RG-REGEX",
+    "status": "partial",
+    "outTok": 1262,
+    "ms": 271,
+    "matchedCount": 1,
+    "totalReq": 2,
+    "gotPaths": [
+      "crates/pcre2/src/matcher.rs",
+      "crates/regex/src/matcher.rs",
+      "crates/pcre2/src/lib.rs"
+    ],
+    "missedSyms": [
+      "RegexMatcher"
+    ],
+    "missedPaths": []
+  },
+  {
+    "repo": "ripgrep",
+    "id": "RG-WALK",
+    "status": "partial",
+    "outTok": 1583,
+    "ms": 300.8,
+    "matchedCount": 1,
+    "totalReq": 2,
+    "gotPaths": [
+      "crates/ignore/src/incremental.rs",
+      "crates/ignore/src/walk.rs",
+      "crates/ignore/src/lib.rs"
+    ],
+    "missedSyms": [
+      "WalkParallel"
+    ],
+    "missedPaths": []
+  },
+  {
+    "repo": "tanstack-query",
+    "id": "TQ-CLIENT",
+    "status": "full",
+    "outTok": 1554,
+    "ms": 238.6,
+    "matchedCount": 1,
+    "totalReq": 1,
+    "gotPaths": [
+      "packages/lit-query/src/QueryClientProvider.ts",
+      "packages/preact-query/src/QueryClientProvider.tsx",
+      "packages/query-core/src/queryClient.ts"
+    ],
+    "missedSyms": [],
+    "missedPaths": []
+  },
+  {
+    "repo": "tanstack-query",
+    "id": "TQ-OBSERVER",
+    "status": "partial",
+    "outTok": 1619,
+    "ms": 332.8,
+    "matchedCount": 1,
+    "totalReq": 2,
+    "gotPaths": [
+      "packages/preact-query/src/useQuery.ts",
+      "packages/query-core/src/queryObserver.ts",
+      "packages/react-query/src/useQuery.ts"
+    ],
+    "missedSyms": [
+      "useQuery"
+    ],
+    "missedPaths": []
+  },
+  {
+    "repo": "tanstack-query",
+    "id": "TQ-CACHE",
+    "status": "partial",
+    "outTok": 1795,
+    "ms": 341.9,
+    "matchedCount": 1,
+    "totalReq": 2,
+    "gotPaths": [
+      "packages/query-core/src/subscribable.ts",
+      "packages/query-core/src/queryCache.ts",
+      "packages/query-core/src/types.ts"
+    ],
+    "missedSyms": [
+      "MutationCache"
+    ],
+    "missedPaths": []
+  }
+]

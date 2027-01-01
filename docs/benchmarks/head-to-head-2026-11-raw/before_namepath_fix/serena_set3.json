@@ -1,0 +1,208 @@
+[
+  {
+    "repo": "ky",
+    "id": "CALL3-KY-CLONEDEEP",
+    "kind": "caller",
+    "status": "fail",
+    "outTok": 629,
+    "ms": 7082.6,
+    "calls": 2,
+    "errorMsg": null,
+    "matchedCount": 0,
+    "totalReq": 2,
+    "matchedSyms": [],
+    "missedSyms": [
+      "cloneInitHookOptions",
+      "createInstance"
+    ],
+    "matchedPaths": [],
+    "missedPaths": []
+  },
+  {
+    "repo": "hono",
+    "id": "CALL3-HONO-SPLITROUTING",
+    "kind": "caller",
+    "status": "fail",
+    "outTok": 449,
+    "ms": 2350.9,
+    "calls": 2,
+    "errorMsg": null,
+    "matchedCount": 0,
+    "totalReq": 3,
+    "matchedSyms": [],
+    "missedSyms": [
+      "basePath",
+      "insert",
+      "getPathPrefixLength"
+    ],
+    "matchedPaths": [],
+    "missedPaths": []
+  },
+  {
+    "repo": "hono",
+    "id": "CALL3-HONO-DECODEB64URL",
+    "kind": "caller",
+    "status": "full",
+    "outTok": 230,
+    "ms": 475.8,
+    "calls": 2,
+    "errorMsg": null,
+    "matchedCount": 2,
+    "totalReq": 2,
+    "matchedSyms": [
+      "decodeJwtPart",
+      "verify"
+    ],
+    "missedSyms": [],
+    "matchedPaths": [],
+    "missedPaths": []
+  },
+  {
+    "repo": "flask",
+    "id": "CALL3-FLASK-DOTENV",
+    "kind": "caller",
+    "status": "partial",
+    "outTok": 307,
+    "ms": 3210.4,
+    "calls": 2,
+    "errorMsg": null,
+    "matchedCount": 3,
+    "totalReq": 4,
+    "matchedSyms": [
+      "run"
+    ],
+    "missedSyms": [
+      "__init__"
+    ],
+    "matchedPaths": [
+      "src/flask/app.py",
+      "src/flask/cli.py"
+    ],
+    "missedPaths": []
+  },
+  {
+    "repo": "flask",
+    "id": "CALL3-FLASK-SENDFROMDIR",
+    "kind": "caller",
+    "status": "full",
+    "outTok": 592,
+    "ms": 275.7,
+    "calls": 2,
+    "errorMsg": null,
+    "matchedCount": 3,
+    "totalReq": 3,
+    "matchedSyms": [
+      "send_static_file"
+    ],
+    "missedSyms": [],
+    "matchedPaths": [
+      "src/flask/app.py",
+      "src/flask/blueprints.py"
+    ],
+    "missedPaths": []
+  },
+  {
+    "repo": "fastapi",
+    "id": "CALL3-FASTAPI-SOLVEDEPS",
+    "kind": "caller",
+    "status": "partial",
+    "outTok": 696,
+    "ms": 4369.2,
+    "calls": 2,
+    "errorMsg": null,
+    "matchedCount": 1,
+    "totalReq": 3,
+    "matchedSyms": [],
+    "missedSyms": [
+      "app",
+      "_solve_dependencies"
+    ],
+    "matchedPaths": [
+      "fastapi/routing.py"
+    ],
+    "missedPaths": []
+  },
+  {
+    "repo": "fastapi",
+    "id": "CALL3-FASTAPI-FLATMODELS",
+    "kind": "caller",
+    "status": "partial",
+    "outTok": 621,
+    "ms": 805.7,
+    "calls": 2,
+    "errorMsg": null,
+    "matchedCount": 1,
+    "totalReq": 3,
+    "matchedSyms": [
+      "get_flat_models_from_model"
+    ],
+    "missedSyms": [
+      "get_definitions",
+      "get_openapi"
+    ],
+    "matchedPaths": [],
+    "missedPaths": []
+  },
+  {
+    "repo": "gin",
+    "id": "CALL3-GIN-CLEANPATH",
+    "kind": "caller",
+    "status": "full",
+    "outTok": 639,
+    "ms": 2989.1,
+    "calls": 2,
+    "errorMsg": null,
+    "matchedCount": 2,
+    "totalReq": 2,
+    "matchedSyms": [
+      "handleHTTPRequest",
+      "redirectFixedPath"
+    ],
+    "missedSyms": [],
+    "matchedPaths": [],
+    "missedPaths": []
+  },
+  {
+    "repo": "ripgrep",
+    "id": "CALL3-RG-DETECTBINARY",
+    "kind": "caller",
+    "status": "full",
+    "outTok": 527,
+    "ms": 9512.5,
+    "calls": 2,
+    "errorMsg": null,
+    "matchedCount": 5,
+    "totalReq": 5,
+    "matchedSyms": [
+      "sink_matched",
+      "sink_before_context",
+      "sink_after_context",
+      "sink_other_context",
+      "run"
+    ],
+    "missedSyms": [],
+    "matchedPaths": [],
+    "missedPaths": []
+  },
+  {
+    "repo": "tanstack-query",
+    "id": "CALL3-TQ-HASHKEYOPT",
+    "kind": "caller",
+    "status": "partial",
+    "outTok": 1267,
+    "ms": 19862.6,
+    "calls": 2,
+    "errorMsg": null,
+    "matchedCount": 2,
+    "totalReq": 3,
+    "matchedSyms": [
+      "defaultQueryOptions",
+      "matchQuery"
+    ],
+    "missedSyms": [
+      "build"
+    ],
+    "matchedPaths": [],
+    "missedPaths": []
+  }
+]

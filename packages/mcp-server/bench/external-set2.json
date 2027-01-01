@@ -1,0 +1,282 @@
+{
+  "schema": "external-bench-set2/v1",
+  "description": "Set 2 (20 verified queries on the 7 pinned repositories): 10 caller/usage queries (callers only in expectations) + 10 paraphrased queries sharing zero words or 4-char stems with target code, comments, paths, or symbols.",
+  "repos": [
+    {
+      "id": "ky",
+      "name": "sindresorhus/ky",
+      "commit": "3541888878c4d303a8bc2ad61815f4e048f55a5d",
+      "language": "TypeScript",
+      "sourceRoots": ["source"],
+      "extensions": [".ts"],
+      "excludePatterns": [".test."],
+      "cases": [
+        {
+          "id": "CALL-KY-NONARRAY",
+          "kind": "caller",
+          "args": { "query": "Who calls isNonArrayObject in ky?" },
+          "targetSymbol": "isNonArrayObject",
+          "expectAnySymbol": [
+            "normalizeRetryOptions",
+            "validateAndMerge",
+            "mergeHooks",
+            "deepMergeInternal",
+            "applySearchParameters"
+          ],
+          "answerFiles": [
+            "source/utils/normalize.ts",
+            "source/utils/merge.ts",
+            "source/core/Ky.ts"
+          ]
+        },
+        {
+          "id": "PARA-KY-DELAY",
+          "kind": "paraphrase",
+          "args": {
+            "query": "Which helper pauses execution briefly until requested durations elapse or cancellation triggers early failure?"
+          },
+          "expectAnySymbol": ["delay"],
+          "answerFiles": ["source/utils/delay.ts"]
+        }
+      ]
+    },
+    {
+      "id": "hono",
+      "name": "honojs/hono",
+      "commit": "9c2f2948498434506f9ebc77a213bf67a2da5603",
+      "language": "TypeScript / TSX",
+      "sourceRoots": ["src"],
+      "extensions": [".ts", ".tsx"],
+      "excludePatterns": [".test.", "__tests__"],
+      "cases": [
+        {
+          "id": "CALL-HONO-OPTPARAM",
+          "kind": "caller",
+          "args": { "query": "Who calls checkOptionalParameter?" },
+          "targetSymbol": "checkOptionalParameter",
+          "expectAnyPathSubstring": ["reg-exp-router", "linear-router", "trie-router"],
+          "answerFiles": [
+            "src/router/reg-exp-router/router.ts",
+            "src/router/linear-router/router.ts",
+            "src/router/trie-router/router.ts"
+          ]
+        },
+        {
+          "id": "CALL-HONO-B64URL",
+          "kind": "caller",
+          "args": { "query": "Who calls encodeBase64Url?" },
+          "targetSymbol": "encodeBase64Url",
+          "expectAnySymbol": ["encodeJwtPart", "encodeSignaturePart"],
+          "answerFiles": ["src/utils/jwt/jwt.ts"]
+        },
+        {
+          "id": "PARA-HONO-B64URL",
+          "kind": "paraphrase",
+          "args": {
+            "query": "Which routine builds web-friendly ASCII tokens by swapping slash and plus glyphs with dashes and underscores?"
+          },
+          "expectAnySymbol": ["encodeBase64Url"],
+          "answerFiles": ["src/utils/encode.ts"]
+        },
+        {
+          "id": "PARA-HONO-ETAG",
+          "kind": "paraphrase",
+          "args": {
+            "query": "Which helper removes leading entity-validator prefixes before checking precondition header tokens for equality?"
+          },
+          "expectAnySymbol": ["stripWeak", "etagMatches"],
+          "answerFiles": ["src/middleware/etag/index.ts"]
+        }
+      ]
+    },
+    {
+      "id": "flask",
+      "name": "pallets/flask",
+      "commit": "49943b5a94413a530761350f04e896f76e8d620e",
+      "language": "Python",
+      "sourceRoots": ["src/flask"],
+      "extensions": [".py"],
+      "excludePatterns": [],
+      "cases": [
+        {
+          "id": "CALL-FLASK-SPLITBP",
+          "kind": "caller",
+          "args": { "query": "Who calls _split_blueprint_path?" },
+          "targetSymbol": "_split_blueprint_path",
+          "expectAnySymbol": ["blueprints", "inject_url_defaults"],
+          "answerFiles": ["src/flask/wrappers.py", "src/flask/sansio/app.py"]
+        },
+        {
+          "id": "CALL-FLASK-DEBUG",
+          "kind": "caller",
+          "args": { "query": "Who calls get_debug_flag?" },
+          "targetSymbol": "get_debug_flag",
+          "expectAnySymbol": ["run", "make_config", "load_app", "run_command"],
+          "answerFiles": [
+            "src/flask/app.py",
+            "src/flask/sansio/app.py",
+            "src/flask/cli.py"
+          ]
+        },
+        {
+          "id": "PARA-FLASK-DEBUG",
+          "kind": "paraphrase",
+          "args": {
+            "query": "Which utility reads runtime process toggles activating local server diagnostics unless negated via zero literals?"
+          },
+          "expectAnySymbol": ["get_debug_flag"],
+          "answerFiles": ["src/flask/helpers.py"]
+        }
+      ]
+    },
+    {
+      "id": "fastapi",
+      "name": "fastapi/fastapi",
+      "commit": "05e6df7e906c3decba377c37548019973f40bf15",
+      "language": "Python",
+      "sourceRoots": ["fastapi"],
+      "extensions": [".py"],
+      "excludePatterns": [],
+      "cases": [
+        {
+          "id": "CALL-FASTAPI-OPID",
+          "kind": "caller",
+          "args": { "query": "Who calls generate_operation_id_for_path?" },
+          "targetSymbol": "generate_operation_id_for_path",
+          "expectAnySymbol": ["generate_operation_id"],
+          "answerFiles": ["fastapi/openapi/utils.py"]
+        },
+        {
+          "id": "CALL-FASTAPI-STATUS",
+          "kind": "caller",
+          "args": { "query": "Who uses is_body_allowed_for_status_code?" },
+          "targetSymbol": "is_body_allowed_for_status_code",
+          "expectAnySymbol": [
+            "http_exception_handler",
+            "get_openapi_path",
+            "_populate_api_route_state"
+          ],
+          "answerFiles": [
+            "fastapi/exception_handlers.py",
+            "fastapi/openapi/utils.py",
+            "fastapi/routing.py"
+          ]
+        },
+        {
+          "id": "PARA-FASTAPI-AUTH",
+          "kind": "paraphrase",
+          "args": {
+            "query": "Which routine divides incoming bearer credentials on whitespace into their prefix label plus trailing secret?"
+          },
+          "expectAnySymbol": ["get_authorization_scheme_param"],
+          "answerFiles": ["fastapi/security/utils.py"]
+        },
+        {
+          "id": "PARA-FASTAPI-DEC",
+          "kind": "paraphrase",
+          "args": {
+            "query": "Which serializer checks fractional digit scale before producing exact whole quantities versus IEEE approximations?"
+          },
+          "expectAnySymbol": ["decimal_encoder"],
+          "answerFiles": ["fastapi/encoders.py"]
+        }
+      ]
+    },
+    {
+      "id": "gin",
+      "name": "gin-gonic/gin",
+      "commit": "0f09c3a9b4626d9fe9979cf4d0521d6ae32ab646",
+      "language": "Go",
+      "sourceRoots": ["."],
+      "extensions": [".go"],
+      "excludePatterns": ["_test.go"],
+      "cases": [
+        {
+          "id": "CALL-GIN-FILTERFLAGS",
+          "kind": "caller",
+          "args": { "query": "Who calls filterFlags?" },
+          "targetSymbol": "filterFlags",
+          "expectAnySymbol": ["ContentType"],
+          "answerFiles": ["context.go"]
+        },
+        {
+          "id": "PARA-GIN-MIME",
+          "kind": "paraphrase",
+          "args": {
+            "query": "Which helper truncates MIME media-type headers at initial whitespace or semicolon delimiters?"
+          },
+          "expectAnySymbol": ["filterFlags"],
+          "answerFiles": ["utils.go"]
+        }
+      ]
+    },
+    {
+      "id": "ripgrep",
+      "name": "BurntSushi/ripgrep",
+      "commit": "3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f",
+      "language": "Rust",
+      "sourceRoots": ["crates"],
+      "extensions": [".rs"],
+      "excludePatterns": [],
+      "cases": [
+        {
+          "id": "CALL-RG-HIDDENENTRY",
+          "kind": "caller",
+          "args": { "query": "Who calls is_hidden_entry?" },
+          "targetSymbol": "is_hidden_entry",
+          "expectAnySymbol": ["matched_dir_entry"],
+          "answerFiles": ["crates/ignore/src/dir.rs"]
+        },
+        {
+          "id": "PARA-RG-CAPTURE",
+          "kind": "paraphrase",
+          "args": {
+            "query": "Which byte-slice processor expands positional digits alongside labeled backreference sigils into output arrays?"
+          },
+          "expectAnySymbol": ["interpolate"],
+          "answerFiles": ["crates/matcher/src/interpolate.rs"]
+        },
+        {
+          "id": "PARA-RG-DOTFILE",
+          "kind": "paraphrase",
+          "args": {
+            "query": "Which disk predicate flags catalog items bearing leading period runes or Microsoft concealment bits?"
+          },
+          "expectAnySymbol": ["is_hidden_entry"],
+          "answerFiles": ["crates/ignore/src/pathutil.rs"]
+        }
+      ]
+    },
+    {
+      "id": "tanstack-query",
+      "name": "TanStack/query",
+      "commit": "18b1aded329058c074cda6b1c1a08aba73fdc914",
+      "language": "TypeScript / TSX",
+      "sourceRoots": ["packages"],
+      "extensions": [".ts", ".tsx"],
+      "excludePatterns": [".test.", "__tests__", "eslint-plugin"],
+      "cases": [
+        {
+          "id": "CALL-TQ-MATCHQUERY",
+          "kind": "caller",
+          "args": { "query": "Who calls matchQuery?" },
+          "targetSymbol": "matchQuery",
+          "expectAnySymbol": ["find", "findAll", "persisterFn"],
+          "answerFiles": [
+            "packages/query-core/src/queryCache.ts",
+            "packages/query-persist-client-core/src/createPersister.ts"
+          ]
+        },
+        {
+          "id": "PARA-TQ-HASHKEY",
+          "kind": "paraphrase",
+          "args": {
+            "query": "Which canonicalizer yields deterministic serialized cache identifiers by arranging nested dictionary properties alphabetically?"
+          },
+          "expectAnySymbol": ["hashKey"],
+          "answerFiles": ["packages/query-core/src/utils.ts"]
+        }
+      ]
+    }
+  ]
+}

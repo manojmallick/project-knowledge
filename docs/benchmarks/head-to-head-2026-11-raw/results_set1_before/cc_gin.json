@@ -1,0 +1,85 @@
+[
+  {
+    "repo": "gin",
+    "id": "GIN-ENGINE",
+    "status": "partial",
+    "outTok": 5913,
+    "ms": 36.9,
+    "indexMs": 66035.7,
+    "indexedFiles": 59,
+    "totalChunks": 134,
+    "matchedCount": 1,
+    "totalReq": 4,
+    "matchedSyms": [
+      "Engine"
+    ],
+    "missedSyms": [
+      "ServeHTTP",
+      "New",
+      "Default"
+    ],
+    "matchedPaths": [],
+    "missedPaths": []
+  },
+  {
+    "repo": "gin",
+    "id": "GIN-CONTEXT",
+    "status": "partial",
+    "outTok": 6338,
+    "ms": 34.4,
+    "indexMs": 66035.7,
+    "indexedFiles": 59,
+    "totalChunks": 134,
+    "matchedCount": 1,
+    "totalReq": 4,
+    "matchedSyms": [
+      "JSON"
+    ],
+    "missedSyms": [
+      "Context",
+      "Bind",
+      "ShouldBind"
+    ],
+    "matchedPaths": [],
+    "missedPaths": []
+  },
+  {
+    "repo": "gin",
+    "id": "GIN-ROUTER",
+    "status": "full",
+    "outTok": 6016,
+    "ms": 37.5,
+    "indexMs": 66035.7,
+    "indexedFiles": 59,
+    "totalChunks": 134,
+    "matchedCount": 3,
+    "totalReq": 3,
+    "matchedSyms": [
+      "RouterGroup",
+      "Handle",
+      "addRoute"
+    ],
+    "missedSyms": [],
+    "matchedPaths": [],
+    "missedPaths": []
+  },
+  {
+    "repo": "gin",
+    "id": "GIN-RECOVERY",
+    "status": "full",
+    "outTok": 5603,
+    "ms": 31.3,
+    "indexMs": 66035.7,
+    "indexedFiles": 59,
+    "totalChunks": 134,
+    "matchedCount": 2,
+    "totalReq": 2,
+    "matchedSyms": [
+      "RecoveryWithWriter",
+      "Recovery"
+    ],
+    "missedSyms": [],
+    "matchedPaths": [],
+    "missedPaths": []
+  }
+]
