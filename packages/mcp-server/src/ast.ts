@@ -607,47 +607,144 @@ function enrichShellSiblingCalls(text: string, symbols: SymbolEntry[]): void {
   }
 }
 
+/**
+ * Blanks the places where `<<` is not a heredoc: a here-string (`<<<`), and `(( ))` arithmetic, where `<<` is a shift
+ * (one level of parentheses inside, on one line). A `(( ))` that starts inside quotes is text, not arithmetic.
+ * `$(( ))` is tracked by the lexer instead, so it can span lines. The length is kept, so no offset moves.
+ */
+function blankNonHeredocShifts(code: string, quoted: boolean[]): string {
+  return code
+    .replace(/<<</g, "   ")
+    .replace(/\(\((?:[^()]|\([^()]*\))*\)\)/g, (match, offset: number) => (quoted[offset] ? match : " ".repeat(match.length)));
+}
+
+/**
+ * Line-based fallback for Bash, used only when the bundled grammar throws (it does for heredocs and `case`).
+ * Known limits: a function header is recognised when its `{` is on the same line or on the very next line, so a
+ * comment, a blank line or a trailing comment between them is not recognised; nested function definitions are not
+ * listed; a function defined inside `$( )` is not listed; a multi-line `(( ))` with `<<` on a continuation line can
+ * hide the symbols after it; backticks are not tracked; an unbalanced `{` in a `${...[{]...}}` pattern can throw off
+ * the brace count.
+ */
 function extractShellFallbackSymbols(text: string): SymbolEntry[] {
   const lines = text.split(/\r?\n/);
   const symbols: SymbolEntry[] = [];
   const fnRe = /^\s*(?:function\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s*\(\s*\))?|([A-Za-z_][A-Za-z0-9_]*)\s*\(\s*\))\s*\{/;
+  // A header alone on its line, whose brace is on the next line (the grammar accepts that form too).
+  const fnHeaderRe = /^\s*(?:function\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s*\(\s*\))?|([A-Za-z_][A-Za-z0-9_]*)\s*\(\s*\))\s*$/;
   const constRe = /^\s*(?:readonly\s+|export\s+)?([A-Z][A-Z0-9_]{2,})=/;
-  const heredocRe = /<<(-?)\s*(?:['"]([A-Za-z_][A-Za-z0-9_]*)['"]|([A-Za-z_][A-Za-z0-9_]*))/;
+  const heredocRe = /<<(-?)\s*(?:\\?'([^'\n]+)'|\\?"([^"\n]+)"|\\?([A-Za-z_][A-Za-z0-9_.-]*))/;
 
   let heredocEnd: { delim: string; stripTabs: boolean } | null = null;
   let active: { symbol: string; start: number; depth: number } | null = null;
+  let quote: Lex = { frames: [], leaf: "" };
 
-  const scanLineBraces = (line: string): { opens: number; closes: number; heredoc?: { delim: string; stripTabs: boolean } } => {
-    let inSingle = false;
-    let inDouble = false;
-    let escaped = false;
+  // Bash quoting, carried from line to line: a quoted string or a $( ) or ${ } can span lines, and nothing
+  // inside a quote is code. Frames are "dq" (double quotes), "cmd" ($( ) and $(( ))) and "param" (${ }); an empty
+  // frame stack is top-level code. Single quotes and ANSI-C quotes ($'...') are leaves, where nothing nests.
+  type Frame = { kind: "dq" | "cmd" | "param" | "arith"; depth: number };
+  type Lex = { frames: Frame[]; leaf: "" | "'" | "$'" };
+  // The innermost frame that is not a ${ }: a parameter expansion takes its quoting from what encloses it.
+  const codeFrame = (frames: Frame[]): Frame["kind"] | undefined => {
+    for (let k = frames.length - 1; k >= 0; k--) {
+      if (frames[k].kind !== "param") return frames[k].kind;
+    }
+    return undefined;
+  };
+  const scanLineBraces = (line: string, lex: Lex): { opens: number; closes: number; heredoc?: { delim: string; stripTabs: boolean } } => {
     let opens = 0;
     let closes = 0;
     let codePrefixEnd = line.length;
+    let escaped = false;
+    let skip = 0;
+    let dollar = false;
+    const quoted: boolean[] = [];
+    const arith: boolean[] = [];
+    const escapedAt: boolean[] = [];
     for (let i = 0; i < line.length; i++) {
       const ch = line[i];
-      if (escaped) { escaped = false; continue; }
-      if (inSingle) {
-        if (ch === "'") inSingle = false;
+      const top = lex.frames[lex.frames.length - 1];
+      const code = codeFrame(lex.frames);
+      quoted[i] = lex.leaf !== "" || code === "dq";
+      arith[i] = code === "arith";
+      if (escaped) { escaped = false; escapedAt[i] = true; continue; }
+      if (skip > 0) { skip--; continue; }
+      if (lex.leaf === "'") {
+        if (ch === "'") lex.leaf = "";
         continue;
       }
-      if (inDouble) {
+      if (lex.leaf === "$'") {
+        // ANSI-C quoting: a backslash escapes the next character, as it does in double quotes.
         if (ch === "\\") escaped = true;
-        else if (ch === '"') inDouble = false;
+        else if (ch === "'") lex.leaf = "";
         continue;
       }
-      if (ch === "\\") { escaped = true; continue; }
-      if (ch === "'") { inSingle = true; continue; }
-      if (ch === '"') { inDouble = true; continue; }
-      if (ch === "#" && (i === 0 || /\s/.test(line[i - 1]))) {
+      if (top?.kind === "dq") {
+        if (ch === "\\") escaped = true;
+        else if (ch === '"') lex.frames.pop();
+        else if (ch === "$" && line[i + 1] === "(" && line[i + 2] === "(") {
+          lex.frames.push({ kind: "arith", depth: 0 });
+          skip = 2;
+        } else if (ch === "$" && (line[i + 1] === "(" || line[i + 1] === "{")) {
+          lex.frames.push({ kind: line[i + 1] === "(" ? "cmd" : "param", depth: 0 });
+          skip = 1;
+        }
+        continue;
+      }
+      // Code: top level, or inside $( ), $(( )) or ${ }.
+      if (ch === "\\") { escaped = true; dollar = false; continue; }
+      // Inside a ${ } that is itself inside double quotes, a single quote is an ordinary character.
+      if (ch === "'" && code !== "dq") { lex.leaf = dollar ? "$'" : "'"; dollar = false; continue; }
+      if (ch === '"') { lex.frames.push({ kind: "dq", depth: 0 }); dollar = false; continue; }
+      if (ch === "$" && line[i + 1] === "$") {
+        // $$ is the process id: the second $ is not the start of an ANSI-C quote.
+        skip = 1;
+        dollar = false;
+        continue;
+      }
+      if (ch === "$" && line[i + 1] === "(" && line[i + 2] === "(") {
+        lex.frames.push({ kind: "arith", depth: 0 });
+        skip = 2;
+        dollar = false;
+        continue;
+      }
+      if (ch === "$" && (line[i + 1] === "(" || line[i + 1] === "{")) {
+        lex.frames.push({ kind: line[i + 1] === "(" ? "cmd" : "param", depth: 0 });
+        skip = 1;
+        dollar = false;
+        continue;
+      }
+      // A # starts a comment where a word starts, at top level and inside $( ): bash reads it so after a blank or
+      // an operator. A ) is left out, because after $( ) a # continues the word.
+      if (ch === "#" && (top === undefined || top.kind === "cmd") && (i === 0 || /[\s;&|(<>]/.test(line[i - 1]))) {
         codePrefixEnd = i;
         break;
       }
-      if (ch === "{") opens++;
-      else if (ch === "}") closes++;
+      dollar = ch === "$";
+      if (top?.kind === "cmd" && ch === "(") top.depth++;
+      else if (top?.kind === "cmd" && ch === ")") { if (top.depth === 0) lex.frames.pop(); else top.depth--; }
+      else if (top?.kind === "arith" && ch === "(") top.depth++;
+      else if (top?.kind === "arith" && ch === ")") {
+        // $(( )) closes on two parentheses: the second one is skipped.
+        if (top.depth === 0) { lex.frames.pop(); skip = line[i + 1] === ")" ? 1 : 0; }
+        else top.depth--;
+      }
+      else if (top?.kind === "param" && ch === "{") top.depth++;
+      else if (top?.kind === "param" && ch === "}") { if (top.depth === 0) lex.frames.pop(); else top.depth--; }
+      else if (!top) {
+        if (ch === "{") opens++;
+        else if (ch === "}") closes++;
+      }
     }
-    const hm = heredocRe.exec(line.slice(0, codePrefixEnd));
-    const heredoc = hm ? { delim: hm[2] || hm[3], stripTabs: hm[1] === "-" } : undefined;
+    // A heredoc operator counts only where it is code: not quoted, not arithmetic, not escaped. Here-strings and
+    // (( )) shifts are masked first, so their << cannot match.
+    const masked = blankNonHeredocShifts(line.slice(0, codePrefixEnd), quoted);
+    const re = new RegExp(heredocRe.source, "g");
+    let hm: RegExpExecArray | null = null;
+    for (let m = re.exec(masked); m !== null; m = re.exec(masked)) {
+      if (!quoted[m.index] && !arith[m.index] && !escapedAt[m.index]) { hm = m; break; }
+    }
+    const heredoc = hm ? { delim: hm[2] || hm[3] || hm[4], stripTabs: hm[1] === "-" } : undefined;
     return { opens, closes, heredoc };
   };
 
@@ -659,24 +756,28 @@ function extractShellFallbackSymbols(text: string): SymbolEntry[] {
       continue;
     }
 
-    if (!active) {
-      const m = fnRe.exec(line);
-      if (m) {
-        const symName = m[1] || m[2];
-        const scan = scanLineBraces(line);
+    if (!active && quote.frames.length === 0 && quote.leaf === "") {
+      // The brace may sit alone on the line after the header, which the grammar accepts as well.
+      const sameLine = fnRe.exec(line);
+      const header = sameLine ?? (i + 1 < lines.length && /^\s*\{/.test(lines[i + 1]) ? fnHeaderRe.exec(line) : null);
+      if (header) {
+        const symName = header[1] || header[2];
+        const braceLine = sameLine ? i : i + 1;
+        const scan = scanLineBraces(lines[braceLine], quote);
         const depth = scan.opens - scan.closes;
         if (depth <= 0) {
-          const body = lines.slice(i, i + 1).join("\n");
-          symbols.push({ symbol: symName, kind: "function", start: i + 1, end: i + 1, calls: extractCallsFromText(body, symName) });
+          const body = lines.slice(i, braceLine + 1).join("\n");
+          symbols.push({ symbol: symName, kind: "function", start: i + 1, end: braceLine + 1, calls: extractCallsFromText(body, symName) });
         } else {
           active = { symbol: symName, start: i + 1, depth };
         }
         if (scan.heredoc) heredocEnd = scan.heredoc;
+        i = braceLine;
         continue;
       }
       const cm = constRe.exec(line);
       if (cm) {
-        const scan = scanLineBraces(line);
+        const scan = scanLineBraces(line, quote);
         if (!scan.heredoc) {
           symbols.push({ symbol: cm[1], kind: "const", start: i + 1, end: i + 1, calls: [] });
         } else {
@@ -686,7 +787,7 @@ function extractShellFallbackSymbols(text: string): SymbolEntry[] {
       }
     }
 
-    const scan = scanLineBraces(line);
+    const scan = scanLineBraces(line, quote);
     if (active) {
       active.depth += scan.opens - scan.closes;
       if (active.depth <= 0) {
