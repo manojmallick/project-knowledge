@@ -2,13 +2,13 @@
 schema: "project-records/v1"
 kind: "project"
 id: "project-knowledge"
-updated: "2026-12-03"
+updated: "2027-01-01"
 baseline: "release-0.1.0"
 scope: "docs/project/SCOPE.md"
 architecture: "docs/project/ARCHITECTURE.md"
 roadmap: "docs/project/ROADMAP.md"
 decisions: "docs/project/DECISIONS.md"
-worklog: "docs/project/work/2026-12.md"
+worklog: "docs/project/work/2027-01.md"
 ---
 # Project Knowledge (`v0.1.1`)
 
